@@ -297,6 +297,8 @@ def _pipeline(monkeypatch, fetch):
     monkeypatch.setattr(app_1, "rewrite_query", lambda q: Rewrite(q, "rule-based"))
     monkeypatch.setattr(app_1, "get_store", lambda: None)
     monkeypatch.setattr(nvd, "fetch", fetch)
+    import multiagent_rag_v3 as marag          # an empty catalogue, not a dead one
+    monkeypatch.setattr(marag, "_kev_catalog", lambda bucket: [])
     return app_1.run_pipeline("Any security issues in Python?", show_steps=False)
 
 

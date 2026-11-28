@@ -120,6 +120,26 @@ def test_a_product_with_no_kev_rows_is_asked_for_by_name(monkeypatch):
     assert asked == []
 
 
+def test_a_dead_kev_catalogue_on_the_by_name_ask_is_recorded(monkeypatch):
+    """The by-name KEV ask passed no `outages`, so a dead catalogue there was
+    swallowed: the run looked like "no exploited CVE" and could say Safe."""
+    import multiagent_rag_v3 as marag
+    monkeypatch.setenv("MARAG_RERANK", "bm25")
+
+    def dead(bucket):
+        raise TimeoutError("read timed out")
+    monkeypatch.setattr(marag, "_kev_catalog", dead)
+    monkeypatch.setattr(app_1, "union_fetch", lambda *a, **k: [])
+    monkeypatch.setattr(app_1, "rewrite_query", lambda q: Rewrite(q, "rule-based"))
+    monkeypatch.setattr(app_1, "get_store", lambda: None)
+    monkeypatch.setattr(nvd, "fetch", lambda *a, **k: [])
+    monkeypatch.setattr(app_1, "terminal_sources",
+                        lambda *a, **k: ({"community": [], "releases": [], "cve": []}, []))
+    r = app_1.run_pipeline("Is it safe to update Edge?", show_steps=False)
+    assert "CISA KEV" in {e["agent"] for e in r["errors"]}
+    assert "cve" in app_1._unchecked(r["errors"])
+
+
 def test_edge_component_question_adds_chromium_upstream_rows_that_stay_out_of_the_verdict(monkeypatch):
     """Edge's records never name WebRTC, Chrome's do: the engine's CVEs are
     listed, tagged, and never counted for Microsoft's verdict."""
