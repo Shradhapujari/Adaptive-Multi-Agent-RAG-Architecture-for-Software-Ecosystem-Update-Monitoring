@@ -3048,7 +3048,10 @@ def render_ask_view(result_limit: int, source: str, checks: Optional[dict] = Non
                 rows = {k: used[k] + other[k] for k in keys}
                 n = sum(map(len, rows.values()))
                 with st.expander(f"{label} ({n})"):
-                    _show_tables(rows) if n else st.caption("None in this question's evidence.")
+                    if n:
+                        _show_tables(rows)
+                    else:
+                        st.caption("None in this question's evidence.")
             with st.expander("Secrets"):
                 _tab_guardrails(results, presented)
 
