@@ -91,3 +91,41 @@ def test_the_title_is_not_read():
     row = {"notes": "UVdesk core-framework before 1.1.7 contains a bypass",
            "title": "teams v1.1.7 — UVdesk core-framework"}
     assert advisory_names_vendor(row, "teams") is False
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("text, name, about", [
+    ("falcon-rust is a Rust implementation. Prior to 0.2.0, the sampler", "rust", False),
+    ("django-page-cms through 2.0.13 exempts five admin views", "django", False),
+    ("In util-linux 2.17 through 2.41.6, restricted users", "linux", False),
+    ("Rustrak before 0.26.0 contains a server-side request forgery", "rust", False),
+    ("Octo STS (github.com/octo-sts/app) before 0.11.2 returns", "github", False),
+    ("A flaw in Node.js TLS hostname verification before 26.9.0", "node.js", True),
+    ("The MongoDB Rust Driver before 3.2.1 does not neutralize NUL", "rust", True),
+])
+def test_a_name_fragment_is_not_the_vendor(text, name, about):
+    """Sweep 2026-11-21: packages containing the vendor's name drove Patch now."""
+    assert advisory_names_vendor({"notes": text}, name) is about
+
+
+@pytest.mark.parametrize("text", [
+    "Use-after-free in the Audio/Video: Playback component. This vulnerability was fixed in Firefox 160.0.1.",
+    "Sandbox escape in the DOM: Navigation component. This vulnerability was fixed in Firefox 160, Firefox ESR 153.7.",
+])
+def test_a_mozilla_cve_naming_the_product_in_its_second_sentence_is_kept(text):
+    """Regression from #201: no version marker, product in sentence two -> was dropped."""
+    assert advisory_names_vendor({"notes": text}, "firefox") is True
+
+
+@pytest.mark.parametrize("text,about", [
+    ("In the Linux kernel, the following vulnerability has been resolved: nvme-tcp: check the data direction", True),
+    ("Linux Kernel through 6.1 allows a local attacker to escalate privileges.", True),
+    ("A weakness has been identified in Linux Foundation Magma up to 1.9.0.", False),
+    ("TeamViewer Full Client and Host for Linux prior version 15.82 contains an improper path validation.", False),
+    ("Missing network timeouts in the Linux builds of Progressive Robot hMailServer 6.3.0 through 6.3.5", False),
+    ("Out-of-Bounds Write Vulnerability in Hitachi Dynamic Link Manager for Linux.", False),
+])
+def test_a_linux_advisory_has_to_say_linux_kernel(text, about):
+    assert advisory_names_vendor({"notes": text}, "linux") is about

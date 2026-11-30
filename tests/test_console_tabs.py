@@ -50,6 +50,29 @@ def test_a_date_question_naming_a_version_gets_that_versions_row():
     assert best["version"] == "26.11.0"
 
 
+def test_a_named_version_missing_from_the_feed_is_no_headline():
+    # Live, 2026-11-21: "Did rust-lang rust v1.92.0 ship?" was answered
+    # "rust v1.100.0" because 1.92.0 was not among the rows fetched.
+    rows = [_rel("1.100.0", "20261120"), _rel("1.99.1", "20261111")]
+    assert app_1._latest_release(rows, "Did rust-lang rust v1.92.0 ship?",
+                                 today=date(2026, 11, 21)) is None
+    # A date-shaped version is a named version too: no Arch row, no headline.
+    assert app_1._latest_release(rows, "Should I upgrade to Arch v2026.01.01?",
+                                 today=date(2026, 11, 21)) is None
+
+
+def test_a_short_named_version_picks_the_newest_of_its_line():
+    rows = [_rel("26.11.0", "20261001"), _rel("26.11.2", "20261015"),
+            _rel("26.12.0", "20261020"), _rel("v26.10.1", "20260920")]
+    best = app_1._latest_release(rows, "Is 26.11 still supported?", today=date(2026, 10, 22))
+    assert best["version"] == "26.11.2"
+    # A leading "v" on the row's version still matches.
+    best = app_1._latest_release(rows, "When did 26.10.1 ship?", today=date(2026, 10, 22))
+    assert best["version"] == "v26.10.1"
+    # "26.1" is not a prefix of "26.11.x" or "26.12.0".
+    assert app_1._latest_release(rows, "When did 26.1 ship?", today=date(2026, 10, 22)) is None
+
+
 def test_no_shipped_release_means_no_short_answer_value():
     assert app_1._latest_release([_rel("26.99.0", "20261015", is_cve=True)], "latest node?",
                                  today=date(2026, 10, 22)) is None
@@ -188,9 +211,19 @@ def test_unshipped_chrome_builds_are_dropped_before_the_answer(monkeypatch):
 
 def test_kev_rows_survive_the_cut():
     import app_1
-    rows = [{"id": f"nvd{i}"} for i in range(5)] + [{"id": "kev", "kev_vendor": "Google"}]
-    top = app_1._kev_first(rows)[:5]
-    assert top[0]["id"] == "kev" and [r["id"] for r in top[1:]] == ["nvd0", "nvd1", "nvd2", "nvd3"]
+    from datetime import timedelta
+    today = app_1._clock().date()
+    new = (today - timedelta(days=30)).isoformat()
+    old = (today - timedelta(days=900)).isoformat()
+    rows = ([{"id": f"nvd{i}"} for i in range(5)]
+            + [{"id": "stale", "kev_vendor": "Microsoft", "date": old},
+               {"id": "kev", "kev_vendor": "Google", "date": new}])
+    ids = [r["id"] for r in app_1._kev_first(rows)]
+    # a recently added KEV entry leads; an old one (Edge's 2016-20 EdgeHTML
+    # bugs) goes last instead of taking a slot from current advisories
+    assert ids == ["kev", "nvd0", "nvd1", "nvd2", "nvd3", "nvd4", "stale"]
+    assert app_1._kev_first([{"id": "x", "kev_vendor": "Google"}])[0]["id"] == "x"  # no date: not fresh
+
 
 
 def test_component_notice_only_where_the_vendor_names_no_component():
@@ -199,3 +232,27 @@ def test_component_notice_only_where_the_vendor_names_no_component():
     g = lambda q: type("G", (), {"vendors": detect_vendors(q)})()
     assert app_1._unfocused_components(g("WebRTC in Edge")) == ["webrtc in edge"]
     assert app_1._unfocused_components(g("WebRTC in Chrome")) == []
+
+
+def test_a_safety_question_keeps_the_full_advisory_lookback():
+    """'right now' is a one-day window; a safety verdict still needs last week's CVEs."""
+    from temporal import resolve_temporal
+    q = "Is it safe to update Firefox right now?"
+    assert app_1._nvd_days(q, resolve_temporal(q)) == 90
+    q = "Any critical Linux updates today?"
+    assert app_1._nvd_days(q, resolve_temporal(q)) == 1
+
+
+def test_every_old_kev_entry_shows_after_the_current_ones_tagged_legacy():
+    import app_1
+    from datetime import timedelta
+    today = app_1._clock().date()
+    kev = lambda n, d: {"id": n, "kev_vendor": "Microsoft", "title": "[CISA KEV] Edge flaw",
+                        "date": (today - timedelta(days=d)).isoformat()}
+    cur = [{"id": f"nvd{i}", "title": "x"} for i in range(5)]
+    shown = app_1._show_cve(cur + [kev("a", 900), kev("b", 800), kev("c", 700)], 5)
+    # all old ones, newest-added first, after the five current rows: no slot taken
+    assert [r["id"] for r in shown] == ["nvd0", "nvd1", "nvd2", "nvd3", "nvd4", "c", "b", "a"]
+    assert all(r["title"].startswith("[CISA KEV · legacy, added ") for r in shown[5:])
+    assert app_1._show_cve(cur, 5) == cur                       # nothing old: untouched
+    assert app_1._show_cve(cur + [kev("f", 10)], 5)[0]["title"] == "[CISA KEV] Edge flaw"   # fresh leads, untagged

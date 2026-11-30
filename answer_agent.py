@@ -197,8 +197,15 @@ _SENT_END = re.compile(r"(?<=[.!?])\s+(?=[\"\u201c\'(]?[A-Z])")
 
 
 def _one_sentence(text: str) -> str:
-    """The first sentence, citations intact. The rule says one; models drift."""
-    return _SENT_END.split((text or "").strip(), 1)[0].strip()
+    """The first sentence, citations intact. The rule says one; models drift.
+    Never cut inside a “quote”: a quoted news snippet is title. body, and the
+    cut headlined the title and dropped the cause (Microsoft outage, 2026-11-23)."""
+    t = (text or "").strip()
+    for m in _SENT_END.finditer(t):
+        head = t[:m.start()]
+        if head.count("“") <= head.count("”"):
+            return head.strip()
+    return t
 
 
 def split_summary(text: str):
@@ -342,6 +349,20 @@ def summary_line(evidence) -> str:
     return out
 
 
+def newest_advisory_line(evidence) -> str:
+    """"Newest: CVE-X (date) -- what was wrong." for "What is the latest Linux
+    CVE?", which the count in `summary_line` does not answer. The newest dated
+    row with a CVE id; "" when there is none."""
+    rows = [r for r in details(evidence)["security"] if r["CVE"] != "—" and r["Date"]]
+    if not rows:
+        return ""
+    r = max(rows, key=lambda r: r["Date"])
+    return f"Newest: {r['CVE']} ({r['Date'][:10]}) — {r['What was wrong']}"
+
+
+_BARE_URL = re.compile(r"\s*\S+://\S+\s*$")
+
+
 @dataclass
 class Evidence:
     """One retrieved item, in the shape the presenter cites it by."""
@@ -356,6 +377,7 @@ class Evidence:
     sentiment: str = ""
     source: str = ""      # feed tag, e.g. cisa_kev -- the KEV column reads it
     severity: str = ""    # versionSeverity as the feed states it; never inferred
+    legacy: bool = False  # a KEV entry added over a year ago (app_1._show_cve)
 
     def line(self, tag: str = "") -> str:
         """One source line for the prompt: the citation label, then the facts.
@@ -456,9 +478,16 @@ def collect_evidence(results: Dict, per_kind: int = 4) -> List[Evidence]:
     # The presenter was not wrong about its evidence, it was shown the wrong
     # evidence, and no amount of instructing it to agree with the verdict
     # fixes a paragraph that cannot see what the verdict stands on.
-    releases = results.get("releases") or []
-    held = results.get("decision_advisories") or []
-    posts = results.get("cve") or []
+    # A live answer-only question (outage, EOL, comparison, how-to, a package
+    # OSV cleared) is answered by its live source, and run_pipeline already
+    # dropped the verdict the feeds reached. Their rows stay out of the
+    # paragraph too: shown first, they were what got cited -- GitHub CVEs for
+    # "Is GitHub down?", MySQL advisories for "Postgres or MySQL?" (live,
+    # 2026-11-21).
+    feeds = {} if (results.get("live") or {}).get("answer_only") else results
+    releases = feeds.get("releases") or []
+    held = feeds.get("decision_advisories") or []
+    posts = feeds.get("cve") or []
     # The CVE pool is mostly Reddit, but a CISA KEV or CIRCL row in it is an
     # advisory -- decide counts it as one, so the paragraph must too, or the
     # verdict's "10 advisories" reads against "5 advisories and 4 posts".
@@ -523,6 +552,7 @@ def collect_evidence(results: Dict, per_kind: int = 4) -> List[Evidence]:
             kind="advisory", title=title, detail=_clean(c.get("detail", "")),
             url=c.get("url", ""), date=date, security=True,
             source=c.get("source", ""), severity=str(c.get("versionSeverity") or ""),
+            legacy=bool(c.get("legacy")),
         ))
 
     for c in [c for c in posts if not is_kev(c)][:per_kind]:
@@ -545,7 +575,7 @@ def collect_evidence(results: Dict, per_kind: int = 4) -> List[Evidence]:
     # a press article or an advisory carries score 0 by construction, so
     # sorting on upvotes moved every non-Reddit source to the back and cut it
     # at `per_kind`. The ranked order is the order.
-    community = list(results.get("community") or [])
+    community = list(feeds.get("community") or [])
     for p in community[:per_kind]:
         date = _iso(p.get("date"))
         sub = vendor.attribution(p)
@@ -659,8 +689,34 @@ def drop_verdict_denials(body: str, verdict: Optional[str]) -> str:
     return "\n".join(lines).strip(" ").rstrip()
 
 
+# A live answer-only question (comparison, outage, EOL, how-to) is not an
+# update question, and the update framing made llama3.1 refuse it: given four
+# comparison pages, one saying outright which tool suits what, it called "Is
+# Zoom or Teams better?" subjective and declined; with these swaps it answered
+# from that page (2026-11-23). Stated first, before AGENT_RULES.md's update
+# Scope section, for the reason `feedback_prompt` gives. Grounding, citation
+# and the NOT_FOUND refusal are unchanged.
+LIVE_FRAME = ("This question is not about a software update. The sources were "
+              "fetched for it from a live source: answer what was asked from them. "
+              "The Scope rule's update focus does not apply.\n\n")
+_LIVE_SWAPS = (
+    ("State the ANSWER ITSELF \u2014 the specific thing that is wrong, changed or fixed.",
+     "State the ANSWER ITSELF \u2014 what the sources say about exactly what was asked."),
+    ("Name the symptom, the version, the fix.\n", "\n"),
+)
+
+
+def _live_citation_rule() -> str:
+    rule = CITATION_RULE
+    for old, new in _LIVE_SWAPS:
+        assert old in rule, f"CITATION_RULE changed; update _LIVE_SWAPS: {old!r}"
+        rule = rule.replace(old, new)
+    return rule
+
+
 def build_cited_prompt(query: str, evidence: List[Evidence],
-                       window_note: str = "", decision: Optional[Dict] = None) -> str:
+                       window_note: str = "", decision: Optional[Dict] = None,
+                       live_kind: Optional[str] = None) -> str:
     """The presenter's prompt: shared grounding instruction + citation rule."""
     try:
         from eval_harness.generators import SYNTHESIS_INSTRUCTION as base
@@ -676,7 +732,11 @@ def build_cited_prompt(query: str, evidence: List[Evidence],
     ruled = (f"\n\nA rule-based safety gate has already decided this question "
              f"against the advisory feeds: “{lead}” Your answer must "
              f"not contradict it.") if lead else ""
-    return (f"{rules_block()}{base}\n{REASONING_RULE}{UNTRUSTED_RULE}{CITATION_RULE}{ruled}\n\n"
+    frame, citation = "", CITATION_RULE
+    if live_kind:
+        frame, citation = LIVE_FRAME, _live_citation_rule()
+        base = base.replace("software-update assistant", "software assistant")
+    return (f"{frame}{rules_block()}{base}\n{REASONING_RULE}{UNTRUSTED_RULE}{citation}{ruled}\n\n"
             f"Question: {query}{dated}\n\nSources:\n{ctx}\n\nAnswer:")
 
 
@@ -743,9 +803,20 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
 
     rel = [e for e in evidence if e.kind == "release"]
     sec = [e for e in rel if e.security]
-    adv = [e for e in evidence if e.kind == "advisory"]
+    adv = [e for e in evidence if e.kind == "advisory" and not e.legacy]
+    old = [e for e in evidence if e.kind == "advisory" and e.legacy]
     cve = [e for e in evidence if e.kind == "cve"]
     com = [e for e in evidence if e.kind == "community"]
+    web = [e for e in evidence if e.kind == "web"]
+
+    # Only web pages: a live answer-only question, whose source is the answer.
+    # Quoted, not counted -- "No release notes matched" was the whole answer
+    # to "Is GitHub down?" over a status page that said what it was asked.
+    if web and len(web) == len(evidence):
+        bare = lambda t: re.sub(r"\[/?untrusted[^\]]*\]", "", t)  # noqa: E731
+        said = [f"{e.label.split(' - ')[0]} says “{_clean(bare(e.detail or e.title), 200)}” [{e.label}]."
+                for e in web[:3]]
+        return " ".join(said)
 
     scope = f" for {window_note}" if window_note else ""
     parts: List[str] = []
@@ -761,13 +832,15 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
             f"{len(sec)} of the matching releases{scope} are classified as "
             f"security fixes: {listed(sec)}.")
         lead = sec[0]
-        if lead.detail:
+        if lead.detail and not _BARE_URL.match(lead.detail):
             parts.append(f"The most relevant of them reports “{_clean(lead.detail, 160)}” "
                          f"[{lead.label}].")
     elif rel:
         parts.append(f"The release feed returned {len(rel)} matching "
                      f"release(s){scope}: {listed(rel)}.")
-        if rel[0].detail:
+        # A bare link is no note: "The top result notes “https://en.wikipedia.
+        # org/wiki/WordPress”" (sweep, 2026-11-25).
+        if rel[0].detail and not _BARE_URL.match(rel[0].detail):
             parts.append(f"The top result notes “{_clean(rel[0].detail, 160)}” "
                          f"[{rel[0].label}].")
     else:
@@ -776,6 +849,11 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
     if adv:
         parts.append(f"On the security side, {len(adv)} advisory record(s) "
                      f"apply: {listed(adv)}.")
+    # Java's 2013 JRE entries were listed as applying to the newest Java while
+    # the verdict (rightly) ignored them (sweep, 2026-11-23).
+    if old:
+        parts.append(f"{len(old)} older advisory record(s), on CISA's exploited list for "
+                     f"over a year, are history, not a reason to patch now: {listed(old)}.")
 
     if cve:
         # Deliberately a separate sentence and a separate count: a Reddit
@@ -789,12 +867,14 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
         # Nothing on the empty branch: the app fetches the positive feed, so
         # "with no negative reaction reported" was a claim about the endpoint
         # dressed up as a finding about the community.
-        mood = " with negative reaction reported" if neg else ""
+        # A count, not a blanket mood: "4 post(s) with negative reaction
+        # reported" read as all four when one was tagged, and the tag is a
+        # title-keyword label ("fixed" matches "fix"), not a reaction (rust,
+        # sweep 5, 2026-11-25).
+        mood = f" ({len(neg)} tagged negative by the source feed)" if neg else ""
         parts.append(f"Community coverage adds {len(com)} post(s){mood}: "
                      f"{listed(com)}.")
 
-    parts.append("Every statement above is drawn from the bracketed sources; "
-                 "nothing outside them was used.")
     return " ".join(parts)
 
 
@@ -967,8 +1047,10 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
             from eval_harness.providers import make_client, LLMError
             client = make_client(spec)
             if client.available():
+                live = results.get("live") or {}
                 prompt = build_cited_prompt(query, evidence, window_note,
-                                            decision=results.get("decision"))
+                                            decision=results.get("decision"),
+                                            live_kind=live.get("kind") if live.get("answer_only") else None)
                 note = "model returned an empty answer"
                 # One feedback pass: the guardrail's violations go back to the
                 # model by name before the rule-composed fallback is used.

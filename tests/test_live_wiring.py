@@ -153,7 +153,16 @@ def test_live_answer_headline_is_the_answer_not_an_abstention(monkeypatch):
 def test_package_ecosystem_questions_pass_the_entry_gate_when_live(q):
     """Live check 2026-11-19: both were declined as "Not a software update question"."""
     assert app_1._off_topic_note(q, live=True) is None
-    assert app_1._off_topic_note(q) is not None          # web off: unchanged
+
+
+def test_web_off_pip_question_still_declined():
+    assert app_1._off_topic_note("Is requests 2.31.0 safe? (pip)") is not None
+
+
+def test_web_off_npm_question_names_a_product():
+    # npm became a product (vendor._ALIASES, 2026-11-22), so it is a software
+    # question with web search off too, not "Not a software update question".
+    assert app_1._off_topic_note("How do I fix EACCES on npm install?") is None
 
 
 def test_off_topic_how_to_stays_declined_when_live():
@@ -191,6 +200,58 @@ def test_clean_package_result_carries_no_verdict(empty_lake, monkeypatch):
     assert r["decision"] is None and r["live"]["answer_only"]
 
 
+def test_clean_package_answer_cites_only_osv(empty_lake, monkeypatch):
+    """Sweep 5 (2026-11-25): OSV found no advisories against requests 2.34.2,
+    and the model answered "not explicitly stated to be safe" from a Stack
+    Overflow page about HTTPS that web search added beside it."""
+    clean = dict(ANSWER_DOC, label="OSV - requests 2.34.2", url="https://osv.dev/list?q=requests")
+    page = {"title": "Is requests safe?", "text": "use https", "source": "web_trusted",
+            "url": "https://stackoverflow.com/q/1", "label": "Web - stackoverflow.com",
+            "host": "stackoverflow.com"}
+    monkeypatch.setattr(live_sources, "package_safety", lambda q: {
+        "verdict_docs": [], "answer_docs": [clean], "meta": dict(PKG_META)})
+    monkeypatch.setattr(websearch, "trusted", lambda *a, **k: (
+        [dict(page)], {"backend": True, "n": 1, "used": True, "hosts": [], "error": None}))
+    r = app_1.run_pipeline("Is the requests package safe?", show_steps=False, web_fallback=True)
+    assert [d["label"] for d in r["web"]] == ["OSV - requests 2.34.2"]
+
+
+def test_package_with_a_fixed_cve_keeps_its_web_pages(empty_lake, monkeypatch):
+    page = {"title": "requests advisory", "text": "t", "url": "https://github.com/psf/requests/x",
+            "source": "web_trusted", "host": "github.com"}
+    monkeypatch.setattr(websearch, "trusted", lambda *a, **k: (
+        [dict(page)], {"backend": True, "n": 1, "used": True, "hosts": [], "error": None}))
+    r = app_1.run_pipeline("Is requests 2.31.0 safe? (pip)", show_steps=False, web_fallback=True)
+    assert not r["live"]["answer_only"]
+    assert any(d["url"] == page["url"] for d in r["web"])
+
+
+@pytest.mark.parametrize("web", [True, False])
+def test_package_question_thread_must_name_the_package(empty_lake, monkeypatch, web):
+    """Live 2026-11-28: "Is the requests package safe?" led with an r/aws
+    comment on RDS MySQL 8.4, matched on "package"/"safe" alone."""
+    import yesno
+    seen = {}
+    monkeypatch.setattr(yesno, "find_thread", lambda q, **k: seen.update(k))
+    app_1.run_pipeline("Is the requests package safe?", show_steps=False, web_fallback=web)
+    assert "requests" in seen["must_name"]
+
+
+def test_npm_package_question_is_not_scoped_to_the_npm_cli(empty_lake, monkeypatch):
+    """"npm" and "lodash" are catalog names, so the feeds and the gate were
+    scoped to them: "Is lodash npm safe?" read npm CLI release notes."""
+    text = ("lodash 4.17.15: GHSA-p6mc-m468-83gw (CVE-2020-8203) Prototype Pollution in lodash. "
+            "Fixed in 4.17.19.")
+    doc = dict(VERDICT_DOC, title="GHSA-p6mc-m468-83gw", text=text, body=text, product="lodash",
+               url="https://osv.dev/vulnerability/GHSA-p6mc-m468-83gw")
+    monkeypatch.setattr(live_sources, "package_safety", lambda q: {
+        "verdict_docs": [doc], "answer_docs": [dict(ANSWER_DOC)], "meta": dict(PKG_META)})
+    r = app_1.run_pipeline("Is lodash 4.17.15 safe? (npm)", show_steps=False, web_fallback=True)
+    assert r["live"]["kind"] == "package_safety"
+    assert r["grounding"].vendors == []
+    assert r["decision"]["verdict"] == "patch_urgently"
+
+
 def test_a_vendorless_question_gets_only_on_subject_community_posts(empty_lake, monkeypatch):
     # The community feed ignores `q`; the subject filter only ran when a
     # catalog vendor was detected, so this question got the whole global feed.
@@ -206,7 +267,8 @@ def test_a_vendorless_question_gets_only_on_subject_community_posts(empty_lake, 
     assert [p["title"] for p in r["community"]] == ["CrowdStrike outage took down our fleet"]
 
 
-@pytest.mark.parametrize("q", ["Is GitHub down?", "Is Python 3.9 still supported?"])
+@pytest.mark.parametrize("q", ["Is GitHub down?", "Is Python 3.9 still supported?",
+                               "Is the requests library safe to use?", "Is requests 2.31.0 safe? (pip)"])
 def test_outage_and_eol_questions_decline_when_web_search_is_off(q):
     """Live check 2026-11-20: with web search off, "Is GitHub down?" got a
     patch_urgently verdict from unrelated GitHub Actions advisories."""
@@ -238,3 +300,96 @@ def test_a_vendorless_question_gets_only_on_subject_reddit_cve_posts(empty_lake,
     assert "Edge CVE-2025-1234 exploited in the wild" not in titles
     assert "CrowdStrike CVE-2024-5678 outage fallout" in titles
     assert "KEV: Acme Widget RCE" in titles           # advisory records are not forum posts
+
+
+# Live answer-only questions (sweep 2026-11-21): the Long Answer cited the feeds
+# instead of the live source -- "Is GitHub down?" listed GitHub CVEs, "Postgres
+# or MySQL?" listed MySQL advisories. The feeds did not answer these questions;
+# the verdict over them is already dropped, so the paragraph drops them too.
+STATUS = {"title": "GitHub status", "url": "https://www.githubstatus.com", "source": "live",
+          "body": "[untrusted:community] GitHub status: All Systems Operational. [/untrusted]",
+          "label": "Status page - githubstatus.com", "date": "2026-11-21"}
+FEED = {"releases": [{"product": "github", "version": "3.23.0", "is_cve": True,
+                      "title": "CVE-2026-131800", "url": "https://nvd.example/1",
+                      "notes": "flaw in github", "date": "2026-11-18"}],
+        "cve": [{"title": "GitHub Actions CVE", "url": "https://reddit.example/2", "date": "2026-11-18"}],
+        "community": [{"title": "r/github thread", "url": "https://reddit.example/3"}]}
+
+
+def test_answer_only_evidence_is_the_live_source():
+    ev = answer_agent.collect_evidence(FEED | {"web": [STATUS], "live": {"answer_only": True}})
+    assert [e.label for e in ev] == ["Status page - githubstatus.com"]
+
+
+def test_feed_question_keeps_feed_evidence():
+    ev = answer_agent.collect_evidence(FEED | {"web": [STATUS], "live": {"answer_only": False}})
+    assert len(ev) > 1 and ev[-1].label == "Status page - githubstatus.com"
+
+
+def test_rule_based_answer_quotes_the_live_source():
+    ev = answer_agent.collect_evidence({"web": [STATUS], "live": {"answer_only": True}})
+    text = answer_agent.deterministic_paragraph("Is GitHub down?", ev)
+    assert "All Systems Operational" in text and "[Status page - githubstatus.com]" in text
+    assert "No release notes matched" not in text and "untrusted" not in text
+
+
+# ─────────────────────────────────────────────── general software questions
+
+@pytest.mark.parametrize("q", ["What happened to Microsoft recently?", "What is Kubernetes?"])
+def test_general_questions_need_web_search(q):
+    assert "Web search" in app_1._needs_live_note(q, live=False)
+    assert app_1._needs_live_note(q, live=True) is None
+
+
+def test_update_question_is_not_sent_to_web_search():
+    assert app_1._needs_live_note("Is it safe to update Chrome?", live=False) is None
+
+
+@pytest.mark.parametrize("q,want", [("Is zoom better or teams?", "compare"),
+                                    ("What happened to Microsoft recently?", "news")])
+def test_general_question_gets_no_update_verdict(empty_lake, monkeypatch, q, want):
+    """Before this, both read an act/hold verdict off the vendor's advisories."""
+    adv = {"title": "Zoom Workplace CVE-2026-9998", "notes": "CVE-2026-9998 in Zoom and Microsoft Teams",
+           "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-9998", "is_cve": True, "product": "zoom"}
+    monkeypatch.setattr(app_1, "terminal_sources",
+                        lambda *a, **k: ({"community": [], "releases": [], "cve": [adv]}, []))
+    r = app_1.run_pipeline(q, show_steps=False, web_fallback=True)
+    assert r["live"]["kind"] == want and r["decision"] is None
+
+
+def test_productless_general_question_is_declined_not_sent_to_web_search():
+    """Turning web search on would not help: the off-topic gate declines it then too."""
+    q = "What is a race condition?"
+    assert app_1._needs_live_note(q, live=False) is None
+    assert app_1._off_topic_note(q, live=True) is not None
+
+
+def test_feed_tiles_hidden_when_the_live_source_is_the_answer():
+    """"Is zoom better or teams?" showed Latest release v26288… above a
+    comparison answer that read no feed row (2026-11-21)."""
+    g = type("G", (), {"vendors": ["zoom"]})()
+    assert app_1._show_feed_tiles({"grounding": g})
+    assert not app_1._show_feed_tiles({"grounding": g, "live": {"answer_only": True}})
+    assert app_1._show_feed_tiles({"grounding": g, "live": {"answer_only": False}})
+    assert not app_1._show_feed_tiles({"grounding": type("G", (), {"vendors": []})()})
+
+
+def test_comparison_shows_no_verdict_with_web_off(empty_lake, monkeypatch):
+    """Sweep 2026-11-22: "Which is more stable, Teams or Zoom?" read "Patch now:
+    5 advisories ... I cannot find that information" with web search off."""
+    adv = {"title": "Zoom CVE-2026-1111", "notes": "CVE-2026-1111 in Zoom Workplace for Windows",
+           "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-1111", "is_cve": True, "product": "zoom"}
+    monkeypatch.setattr(app_1, "terminal_sources",
+                        lambda *a, **k: ({"community": [], "releases": [], "cve": [adv]}, []))
+    r = app_1.run_pipeline("Which is more stable, Teams or Zoom?", show_steps=False, web_fallback=False)
+    assert r["live"] is None and r["decision"] is None
+    assert r["verdictless_kind"] == "compare"
+
+
+def test_cve_question_keeps_its_verdict_with_web_off(empty_lake, monkeypatch):
+    adv = {"title": "Chrome CVE-2024-1234", "notes": "CVE-2024-1234 use after free in Google Chrome",
+           "url": "https://nvd.nist.gov/vuln/detail/CVE-2024-1234", "is_cve": True, "product": "chrome"}
+    monkeypatch.setattr(app_1, "terminal_sources",
+                        lambda *a, **k: ({"community": [], "releases": [], "cve": [adv]}, []))
+    r = app_1.run_pipeline("Does Chrome 131 fix CVE-2024-1234?", show_steps=False, web_fallback=False)
+    assert r["decision"] is not None

@@ -19,17 +19,21 @@ the console's existing behaviour, which is the old answer, not a wrong one.
 """
 from __future__ import annotations
 
+import datetime as _dt
 import re
 from functools import lru_cache
 from typing import List, Optional, Sequence, Tuple
 
 import graph
+import intent
 import websearch
 
-KINDS = ("package_safety", "down_now", "incident", "eol", "compare", "compat", "howto")
+KINDS = ("package_safety", "down_now", "incident", "eol", "compare", "compat", "howto",
+         "news", "general")
 KIND_LABEL = {"package_safety": "Package safety", "down_now": "Is it down",
               "incident": "Incident", "eol": "End of life", "compare": "Comparison",
-              "compat": "Compatibility", "howto": "How-to"}
+              "compat": "Compatibility", "howto": "How-to", "news": "News",
+              "general": "General"}
 
 # Statuspage hosts verified 2026-11-19 (/api/v2/summary.json answered).
 STATUS_HOSTS = {
@@ -38,11 +42,14 @@ STATUS_HOSTS = {
     "reddit": "www.redditstatus.com", "vercel": "www.vercel-status.com",
     "docker": "www.dockerstatus.com", "discord": "discordstatus.com",
     "atlassian": "status.atlassian.com",
+    # Verified 2026-11-26. Both spellings: status_product matches whole words.
+    "stack overflow": "stackstatus.net", "stackoverflow": "stackstatus.net",
 }
 
 _STATUS_NAME = {"github": "GitHub", "npm": "npm", "cloudflare": "Cloudflare",
                 "openai": "OpenAI", "reddit": "Reddit", "vercel": "Vercel",
-                "docker": "Docker", "discord": "Discord", "atlassian": "Atlassian"}
+                "docker": "Docker", "discord": "Discord", "atlassian": "Atlassian",
+                "stack overflow": "Stack Overflow", "stackoverflow": "Stack Overflow"}
 EOL_ALIASES = {"node": "nodejs", "node.js": "nodejs", "postgres": "postgresql",
                "k8s": "kubernetes"}
 
@@ -51,7 +58,8 @@ _I = re.I
 # talks about an update or a security fix, in which case the verdict stays and
 # the live docs are extra context. "Does Chrome 131 fix CVE-2024-1234?" reads
 # as a how-to ("fix") and lost its "Patch now" before this (review, 2026-11-19).
-ANSWER_ONLY = frozenset({"down_now", "incident", "eol", "compare", "compat", "howto"})
+ANSWER_ONLY = frozenset({"down_now", "incident", "eol", "compare", "compat", "howto",
+                         "news", "general"})
 _UPDATE_CUE = re.compile(r"\b(?:updat\w*|upgrad\w*|patch\w*|cves?|cve-\d+-\d+|vulnerab\w*"
                          r"|exploit\w*|security|safe|releases?|released)\b", re.I)
 _PKG_CUE = re.compile(r"\b(?:package|library|module|npm|pip|pypi)\b", _I)
@@ -67,6 +75,22 @@ _A_OR_B = re.compile(r"\b[A-Z][\w.+#-]* or [A-Z][\w.+#-]*")
 _COMPAT = re.compile(r"\bcompatib\w*|\bworks? with\b|\bdoes \S+(?: \S+)? support\b", _I)
 _HOWTO = re.compile(r"\bhow (?:do|can|to|should)\b|\berror\b|\bfix\b|\bexception\b|\bfailed\b", _I)
 _ERRNO = re.compile(r"\bE[A-Z]{3,}\b")          # EACCES, ENOENT: case-sensitive
+# "Is zoom better or teams?": lowercase names slip past _A_OR_B.
+_BETTER_OR = re.compile(r"\bbetter\b[^?]*\bor\b|\bor\b[^?]*\bbetter\b", _I)
+# News and general questions need a positive cue: "no update cue" alone sent
+# 145 of the 500 benchmark questions here, real update reports among them
+# ("iOS 26.3 WiFi/RAM issues?"); these cues send about 20 (2026-11-21).
+# Bare "recently"/"lately" are left out: "Recent Chrome issues?" is a bug report.
+_NEWS = re.compile(r"\b(?:what happened|happening|going on with|news|this week)\b", _I)
+_GENERAL = re.compile(r"^\s*(?:what (?:is|are)|what's|how does|explain|why (?:does|is))\b", _I)
+# A security word, a breakage word or a version/build number keeps the feed
+# verdict even without an intent cue: "Was Chrome hacked recently?", "Why is
+# Firefox crashing?", "What is Chrome 131?" (review, 2026-11-22). Losing a
+# verdict costs more than an update answer to a general question.
+_ISSUE_CUE = re.compile(r"\b(?:hack\w*|0[- ]?days?|bugs?|backdoor\w*|malicious|malware|infect\w*"
+                        r"|flag\w*|breach\w*|leak\w*|password\w*|issues?|problems?|broken"
+                        r"|break\w*|crash\w*|slow\w*|glitch\w*|regression\w*|freez\w*|fail\w*)\b"
+                        r"|\b\d+(?:\.\d+)*\b|\b\d{2}H\d\b", _I)
 
 _VERSION = re.compile(r"\bv?(\d+(?:\.\d+)+)\b")
 _NAME = r"([a-z0-9][\w.-]*[a-z0-9]|[a-z0-9])"
@@ -123,8 +147,12 @@ def answer_only(kind_: Optional[str], query: str) -> bool:
 def kind(query: str, vendors: Sequence[str] = ()) -> Optional[str]:
     """Which live type the question is, in KINDS precedence order, or None."""
     q = query or ""
-    if (not vendors and has_package_cue(q) and _SAFETY.search(q)
-            and package_ref(q) is not None):
+    ref = package_ref(q) if has_package_cue(q) and _SAFETY.search(q) else None
+    # A bare "package" leaves a catalog product on the feeds ("Is the firefox
+    # package safe?"); a named ecosystem does not. "npm" is itself a catalog
+    # product, so no npm package ever reached OSV: "Is lodash npm safe?" read
+    # npm CLI release notes (2026-11-28).
+    if ref and (not vendors or (ref[1] and ref[0] not in ("npm", "pip", "yarn", "pypi"))):
         return "package_safety"
     if _DOWN.search(q) and status_product(q):
         return "down_now"
@@ -132,12 +160,20 @@ def kind(query: str, vendors: Sequence[str] = ()) -> Optional[str]:
         return "incident"
     if _EOL.search(q):
         return "eol"
-    if graph._COMPARE_RE.search(q) or _CHOOSE.search(q) or _A_OR_B.search(q):
+    if (graph._COMPARE_RE.search(q) or _CHOOSE.search(q) or _A_OR_B.search(q)
+            or _BETTER_OR.search(q)):
         return "compare"
     if _COMPAT.search(q):
         return "compat"
     if _HOWTO.search(q) or _ERRNO.search(q):
         return "howto"
+    # Anything the classifier calls an update question keeps the feed path.
+    if _UPDATE_CUE.search(q) or _ISSUE_CUE.search(q) or intent.classify(q).confident:
+        return None
+    if _NEWS.search(q):
+        return "news"
+    if _GENERAL.search(q):
+        return "general"
     return None
 
 
@@ -195,7 +231,7 @@ def _down_now(query: str):
     host = STATUS_HOSTS[product]
     data, err = _get_json(f"https://{host}/api/v2/summary.json")
     if err or not isinstance(data, dict):
-        docs, meta = _incident(query)
+        docs, meta = _news(query)
         meta.update(kind="down_now", error=f"{_STATUS_NAME[product]} status page: {err or 'bad reply'}"
                     + (f"; {meta['error']}" if meta["error"] else ""))
         return docs, meta
@@ -212,16 +248,46 @@ def _down_now(query: str):
     return docs, _meta("down_now", f"{name} status page", docs, None, True)
 
 
-def _incident(query: str):
+# "Is Stack Overflow down?" -> "Stack Overflow". Only this shape names its
+# subject plainly enough to filter on; "Microsoft outage" etc. are left alone.
+_DOWN_SUBJECT = re.compile(r"\b(?:is|are)\s+(?:the\s+|my\s+)?(.+?)\s+(?:down|not (?:working|loading))\b", _I)
+_SQUASH = lambda s: re.sub(r"\W+", "", str(s).lower())  # noqa: E731
+
+
+def down_subject(query: str) -> str:
+    """"Stack Overflow" for "Is Stack Overflow down?", else ""."""
+    m = _DOWN_SUBJECT.search(query or "")
+    return m.group(1) if m else ""
+
+
+def about_subject(query: str, docs: List[dict]) -> List[dict]:
+    """`docs` naming the service an "Is X down?" question asks about; all of
+    them for any other question. A news search for "Is Stack Overflow down?"
+    returned AI-coding news that never named it, and the answer quoted it; the
+    web fallback's generic "is it down" checkers let the model say a made-up
+    service was down (sweep / live, 2026-11-25/26)."""
+    subject = _SQUASH(down_subject(query))
+    if not subject:
+        return docs
+    return [d for d in docs
+            # The url counts: a vendor's own page (github.blog) names it there.
+            if subject in _SQUASH(" ".join(str(d.get(k, "")) for k in ("title", "text", "detail", "url")))]
+
+
+def _news(query: str, kind_: str = "incident"):
+    subject = down_subject(query)
+    keep = lambda docs: about_subject(query, docs)  # noqa: E731
     hits, err = websearch.search(query, timelimit="m", news=True)
-    if hits:
-        docs = _web_docs(hits, news=True)
-        return docs, _meta("incident", "DuckDuckGo news, last month", docs, None, False)
-    hits, err2 = websearch.search(query, timelimit="m")
-    docs = _web_docs(hits, news=False)
+    docs = keep(_web_docs(hits, news=True))
+    if docs:
+        return docs, _meta(kind_, "DuckDuckGo news, last month", docs, None, False)
+    hits2, err2 = websearch.search(query, timelimit="m")
+    docs = keep(_web_docs(hits2, news=False))
     # An error only when nothing came back: a failed news search the text
     # search made up for isn't worth a "search failed" beside the results.
-    return docs, _meta("incident", "DuckDuckGo, last month", docs,
+    if not docs and subject and (hits or hits2):
+        err2 = f"no news or web result in the last month names {subject}"
+    return docs, _meta(kind_, "DuckDuckGo, last month", docs,
                        None if docs else (err2 or err), False)
 
 
@@ -238,7 +304,7 @@ _WORD = re.compile(r"[a-z0-9][\w.+-]*", _I)
 _NAME_BEFORE_VERSION = re.compile(r"\b([a-z][\w.+-]*)\s+v?(\d+(?:\.\d+)*)\b", _I)
 
 
-def _eol(query: str):
+def _eol(query: str, today: Optional[_dt.date] = None):
     site_err = None
     try:
         slugs = _eol_slugs()
@@ -272,10 +338,27 @@ def _eol(query: str):
                                             or asked.startswith(f"{c.get('cycle')}."))][:1]
     pick = pick or cycles[:4]
 
+    today = today or _dt.date.today()
+
+    def when_(eol) -> str:
+        # Settle past vs future here: the presenter isn't told today's date and
+        # read "end of life 2025-10-31" as still supported a year later.
+        if eol is False:
+            return "still supported, no end-of-life date yet"
+        if eol is True:
+            return "support ended (date not given)"
+        try:
+            days = (_dt.date.fromisoformat(str(eol)) - today).days
+        except ValueError:
+            return f"end of life {eol}"
+        n = abs(days)
+        span = f"{n // 365} year{'s' * (n >= 730)}" if n >= 365 else f"{n} day{'s' * (n != 1)}"
+        if days < 0:
+            return f"support ended {eol} ({span} ago, as of {today})"
+        return f"supported until {eol} ({span} left, as of {today})"
+
     def line(c):
-        eol = c.get("eol")
-        when = ("no end-of-life date yet" if eol is False else
-                "end of life (date not given)" if eol is True else f"end of life {eol}")
+        when = when_(c.get("eol"))
         return f"{word.capitalize()} {c.get('cycle')}: {when}, latest {c.get('latest', '?')}"
 
     text = "; ".join(line(c) for c in pick) + "."
@@ -313,8 +396,8 @@ def fetch(kind_: str, query: str) -> Tuple[List[dict], dict]:
     error, resolved (the product was found by name in a structured source)."""
     if kind_ == "down_now":
         return _down_now(query)
-    if kind_ == "incident":
-        return _incident(query)
+    if kind_ in ("incident", "news"):
+        return _news(query, kind_)
     if kind_ == "eol":
         return _eol(query)
     if kind_ == "compat":
@@ -383,8 +466,16 @@ def package_safety(query: str) -> dict:
     if err or not isinstance(data, dict):
         return out | {"meta": _meta("package_safety", source, [], err or "bad reply", True)}
     import guardrail
+    seen: set = set()
     for v in data.get("vulns") or []:
         vid = str(v.get("id", ""))
+        ids = {str(a).upper() for a in [vid, *(v.get("aliases") or [])]}
+        # One flaw, several databases: OSV files each requests CVE as a GHSA
+        # and a PYSEC entry, so 3 CVEs read "6 advisory document(s)" (live,
+        # 2026-11-28). The first entry for a shared id stands for all of them.
+        if ids & seen:
+            continue
+        seen |= ids
         cves = [a for a in [vid, *(v.get("aliases") or [])] if str(a).upper().startswith("CVE-")]
         # Release fixes only: GIT ranges carry commit SHAs, which aren't a
         # release anyone can install; and only this package's entries.

@@ -133,6 +133,21 @@ _ALIASES: Dict[str, str] = {
     "gcloud": "google cloud",
     "postgres": "postgresql",
     "node": "node.js",
+    # Not in releasetrain's catalog, so "How do I fix EACCES on npm install?"
+    # named no product and its quoted thread went ungated (live check,
+    # 2026-11-22).
+    "npm": "npm",
+    # Also missing from the catalog: "Any new CVEs for nginx?" and "Is Log4j
+    # still vulnerable?" named no product and quoted unrelated Reddit threads
+    # (2026-11-23 sweep). Bare "go" is an English word, so only "golang".
+    "nginx": "nginx",
+    "log4j": "log4j",
+    "log4j2": "log4j",
+    "log4shell": "log4j",
+    "golang": "go",
+    # Not in the catalog either: "Is it safe to update Zimbra?" named no
+    # product, so Cisco ASA and Siemens KEV rows were listed (2026-11-25).
+    "zimbra": "zimbra",
     "nodejs": "node.js",
     "k8s": "kubernetes",
     "vscode": "visual studio code",
@@ -301,6 +316,14 @@ def detect_vendors(query: str, catalog: Optional[Sequence[str]] = None,
             found.append(VendorMatch(name=canon, matched=alias, via_alias=True))
             claimed.append(canon)
 
+    # "Which version of Go is the newest?": a capitalised "Go" after the first
+    # word is the language; "go" and a leading "Go ..." are the verb. The word
+    # before is lower-case or the question's first, and no capitalised word
+    # follows, so "OpenCode Go" and "Go Finder" stay other names.
+    if re.search(r"(?:^\w+|\b[a-z]+,?) Go(?![\w-])(?! [A-Z])", query) and not overlaps("go"):
+        found.append(VendorMatch(name="go", matched="Go", via_alias=True))
+        claimed.append("go")
+
     for name in sorted(catalog, key=len, reverse=True):
         if len(found) >= limit:
             break
@@ -312,7 +335,36 @@ def detect_vendors(query: str, catalog: Optional[Sequence[str]] = None,
             found.append(VendorMatch(name=name, matched=name))
             claimed.append(name)
 
-    return _drop_components(low, found)[:limit]
+    return _drop_makers(low, _drop_components(low, found))[:limit]
+
+
+def _drop_makers(low: str, found: List[VendorMatch]) -> List[VendorMatch]:
+    """"Microsoft Edge" is the product Edge, not Edge plus all of Microsoft: as
+    a second product `microsoft` pulled in SharePoint, Internet Explorer and a
+    WordPress plugin ahead of Edge's own advisories (live, 2026-11-20). A name
+    is dropped when it directly precedes a product whose owner on file
+    (vendor_kb.json) is that name."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data",
+                               "vendor_kb.json"), encoding="utf-8") as fh:
+            kb = json.load(fh)["products"]
+    except (OSError, ValueError, KeyError):
+        return found
+    def maker_of(a: VendorMatch) -> bool:
+        return any(b is not a and (kb.get(b.name) or {}).get("owner", "").lower() == a.name
+                   and re.search(rf"(?<![\w.-]){re.escape(a.matched)}\s+{re.escape(b.matched)}(?![\w-])", low)
+                   for b in found)
+    return [v for v in found if not maker_of(v)]
+
+
+# Catalogue names that are a feature of whatever product they are asked about,
+# however the question is worded: "What broke printing in the latest Windows
+# update?" and "Windows 11 update broke printing?" asked about a product called
+# printing too, so Chrome's and Oracle's printing CVEs counted toward Windows'
+# "Patch now" (sweep 5, 2026-11-23). As a part, NVD is still searched for
+# "windows printing" and the community filter still keeps "... printing issues".
+# ponytail: a hand list; extend when another feature word turns up as a product.
+_GENERIC_PARTS = frozenset({"printing"})
 
 
 def _drop_components(low: str, found: List[VendorMatch]) -> List[VendorMatch]:
@@ -345,8 +397,8 @@ def _drop_components(low: str, found: List[VendorMatch]) -> List[VendorMatch]:
                     # adjacency also took "Debian installer", "Docker image"
                     # and "Linux Mint" (11 of 1206 benchmark questions).
                     or re.search(rf"{bm}\s+{am}\s+(?:vulnerabilit|advisor|cve|exploit|flaw|security)", low))
-        return next((b for b in found if b is not a
-                     and b.name.split()[-1] in known and part_of(b)), None)
+        return next((b for b in found if b is not a and b.name.split()[-1] in known
+                     and (a.name in _GENERIC_PARTS or part_of(b))), None)
     # The dropped name is kept on its owner as a part: retrieval searches
     # "chrome webrtc", which finds Chrome's WebRTC advisories and not Mozilla's.
     parts = {}
@@ -406,6 +458,20 @@ def suggest(query: str, catalog: Optional[Sequence[str]] = None) -> Optional[str
 _PRETTY = {"node.js": "Node.js", "nodejs": "Node.js", "macos": "macOS", "ios": "iOS",
            "postgresql": "PostgreSQL", "openssl": "OpenSSL", "gpt": "GPT"}
 
+# Typo targets that are not `known_products`: a known product is exempt from
+# detect_vendors' word-gap drop, so adding "microsoft" there would undo
+# d60eeef ("Microsoft Edge" is Edge). 0 bogus suggestions over the 168
+# no-product benchmark_500 questions with these added (2026-11-21).
+_SUGGEST_ONLY = ("microsoft", "zoom", "teams", "slack")
+# They also need a closer match than the 0.8 cutoff. One substitution in a
+# five-letter name scores exactly 0.8, and for these names that is usually an
+# English word: stack/snack/smack -> Slack, tears/terms/texas -> Teams
+# (/usr/share/dict/words: 13 and 9 such words; review, 2026-11-22). At 0.85 an
+# insertion or deletion ("slaack", "zooom", 0.89) and "miscrosoft" (0.95)
+# still resolve. ponytail: a substitution typo of Slack/Teams ("teems") gets no
+# suggestion; a missed suggestion costs less than a wrong one.
+_SUGGEST_ONLY_CUTOFF = 0.85
+
 
 def pretty(name: str) -> str:
     return _PRETTY.get(name, name[:1].upper() + name[1:])
@@ -427,7 +493,7 @@ def _closest(query: str, catalog: Optional[Sequence[str]] = None,
     """(misspelt word as found, product) for `suggest` and `respell`."""
     from keywords import QUESTION_STOPWORDS
     if catalog is None:
-        catalog = known_products()
+        catalog = list(known_products()) + list(_SUGGEST_ONLY)
     canon = {n: n for n in catalog if len(n) >= 3}
     canon.update({a: c for a, c in _ALIASES.items() if " " not in a})
     names = list(canon)
@@ -445,6 +511,8 @@ def _closest(query: str, catalog: Optional[Sequence[str]] = None,
             if w in n or n in w or w[0] != n[0]:
                 continue
             r = difflib.SequenceMatcher(None, w, n).ratio()
+            if canon[n] in _SUGGEST_ONLY and r < _SUGGEST_ONLY_CUTOFF:
+                continue
             if r > best:
                 best, pick = r, (w, canon[n])
     return pick
@@ -488,9 +556,131 @@ def vendor_terms(vendors: Sequence[VendorMatch]) -> List[str]:
 # ("PraisonAI is a multi-agent teams system"), and were kept as Teams records.
 # The optional token before the digits is for "Prior to praisonaiagents
 # 1.6.59", where the package is named between the marker and its version.
+# "up to" is VulDB's: "A weakness has been identified in AIP-PUB
+# ACPs-community up to 2.2.0" -- without it the whole text was read and the
+# closing "The reported GitHub issue was closed" made it a GitHub advisory.
 _VERSION_MARKER = re.compile(
-    r"\b(?:prior to|before|versions?|through|from|until|up to and including)\s+"
+    r"\b(?:prior to|before|versions?|through|from|until|up to and including|up to)\s+"
     r"(?:[\w.@/-]+\s+)?v?\d", re.I)
+
+
+# Operating systems as they appear in a list of platforms an advisory's
+# product runs on. ponytail: hand list; add an OS when one slips through.
+_OS_NAME = (r"(?:windows|macos|mac os x|os x|linux|bsd|freebsd|openbsd|android|ios"
+            r"|ipados|watchos|tvos|chromeos|chrome os|unix|solaris)")
+_PLATFORM_LIST = re.compile(
+    rf"(?:\bfor|\bon|\()\s*{_OS_NAME}(?:\s*(?:,|/|\band\b|\bor\b)\s*(?:and\s+|or\s+)?{_OS_NAME}\b)+")
+
+
+# Wordfence's form, "The <plugin> plugin for WordPress is vulnerable to ...".
+_WP_PLUGIN = re.compile(r"\W*(?:the\s+)?(.{1,300}?)\s+(?:plugin|theme)\s+for\s+wordpress\b", re.I)
+# NVD's other shapes: "Astra WordPress theme before 4.14.0", "Prevent Direct
+# Access – Protect WordPress Files plugin before 2.8.9.2", "... WordPress
+# plugin through 1.12". The name ends where the version range starts.
+_WP_PLUGIN_BEFORE = re.compile(
+    r"\W*(?:the\s+)?(.{1,300}?)\s+(?:wordpress\s+)?(?:plugin|theme)\s+"
+    r"(?:before|through|prior\s+to|up\s+to|versions?|<=?|\d)", re.I)
+
+
+def other_wordpress_plugin(text: str, vendor_name: str) -> bool:
+    """True when `text` is a WordPress plugin's or theme's advisory and the
+    plugin is not `vendor_name`: its name does not start with the product.
+    "The OpenStation: Desktop Windows, Dock & Virtual Desktops for WP Admin
+    plugin for WordPress" said Patch now for "Latest Windows 11 version?"
+    (sweep, 2026-11-23); "The Elementor Website Builder plugin for WordPress"
+    stays Elementor's. For WordPress itself no plugin or theme is core, even
+    one named "Protect WordPress Files" (sweep, 2026-11-25)."""
+    text = text or ""
+    m = _WP_PLUGIN.match(text)
+    if not m and "wordpress" in text.lower():
+        m = _WP_PLUGIN_BEFORE.match(text)
+    want = (vendor_name or "").strip().lower()
+    if not (m and want):
+        return False
+    return want == "wordpress" or not re.match(rf"{re.escape(want)}(?![\w-])", m.group(1).lower())
+
+
+_KB_OWNERS: Optional[Dict[str, set]] = None
+# Capitalised words that open a sentence rather than name a product.
+_SENTENCE_OPENERS = frozenset("the a an in on this when if multiple".split())
+
+
+_KB_PROJECT_NAMES: Optional[Dict[str, tuple]] = None
+
+
+def _project_names(product: str) -> tuple:
+    """Other names vendor_kb.json lists for `product` (`nvd_keywords`)."""
+    global _KB_PROJECT_NAMES
+    if _KB_PROJECT_NAMES is None:
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   "data", "vendor_kb.json"), encoding="utf-8") as f:
+                _KB_PROJECT_NAMES = {k.lower(): tuple(x.lower() for x in v.get("nvd_keywords", ()))
+                                     for k, v in json.load(f)["products"].items()}
+        except (OSError, ValueError, KeyError):
+            _KB_PROJECT_NAMES = {}
+    return tuple(x for x in _KB_PROJECT_NAMES.get(product, ()) if x != product)
+
+
+def _owner_words(product: str) -> set:
+    """Words of the owners vendor_kb.json lists for `product` ("microsoft")."""
+    global _KB_OWNERS
+    if _KB_OWNERS is None:
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                   "data", "vendor_kb.json"), encoding="utf-8") as f:
+                _KB_OWNERS = {k.lower(): {w for o in v.get("kev_vendors", ()) for w in o.lower().split()}
+                              for k, v in json.load(f)["products"].items()}
+        except (OSError, ValueError, KeyError):
+            _KB_OWNERS = {}
+    return _KB_OWNERS.get(product, set())
+
+
+_POSSESSIVE_LEAD = re.compile(r"\W*((?:[A-Z][\w.+-]*\s+){0,2}[A-Z][\w.+-]*)['’]s\s")
+_BUNDLED_AFTER = re.compile(
+    r"\s+(?:librar(?:y|ies)|components?|binar(?:y|ies)|dlls?)\s+"
+    r"(?:within|bundled\s+(?:in|with)|shipped\s+(?:in|with)|included\s+in|used\s+by)\s+[A-Z]")
+_ATTACK_AFTER = re.compile(r"\s+(?:code|command|argument)\s+injection\b", re.I)
+_CVE_LEAD = re.compile(r"^(?:\W*CVE-\d{4}-\d+\W*)+", re.I)
+
+
+def foreign_name_before(text: str, vendor_name: str) -> bool:
+    """True when the first mention of a product whose owner is on file follows
+    another product's capitalised name: "OpenClaw Windows Node", "Maono Link
+    3.8.13 MaonoAiServices Windows service" (sweep, 2026-11-23). The owner's
+    own advisories say "in Windows Win32K", "Windows Kernel ...", "Microsoft
+    Windows": a lowercase word, the owner, or nothing before the name.
+
+    ponytail: one word of look-behind. Only products with an owner on file
+    are judged, so "Canonical Ubuntu" and "Apache Log4j" are never touched."""
+    want = (vendor_name or "").strip().lower()
+    owners = _owner_words(want)
+    if not owners:
+        return False
+    # A record's title leads with its CVE id ("CVE-2026-2001 Linux kernel ..."):
+    # an id is not a product name.
+    text = _CVE_LEAD.sub("", text or "")
+    # "Flowintel's community data launcher script passes ... a child Python
+    # helper": the possessive opening names whose artifact it is.
+    own = _POSSESSIVE_LEAD.match(text)
+    if own and want not in own.group(1).lower() and not (
+            {w.lower() for w in own.group(1).split()} & owners):
+        return True
+    m = re.search(rf"(?<![\w-]){re.escape(want)}(?![\w-])", text or "", re.I)
+    if not m:
+        return False
+    # The product inside another one, or as the name of an attack: "statically
+    # linked OpenSSL libraries within Netskope Client", "perform an OpenSSL
+    # code injection in the backends ImportPKCS12 function" (sweep, 2026-11-25).
+    if _BUNDLED_AFTER.match(text, m.end()) or _ATTACK_AFTER.match(text, m.end()):
+        return True
+    before = text[:m.start()].rstrip()
+    prev = re.findall(r"[\w.+-]+$", before)
+    if not prev or before != before.rstrip(",;:(."):
+        return False
+    p = prev[0]
+    # Any capital or digit makes it a name: "iTerm2", "MaonoAiServices".
+    return (p != p.lower() or any(c.isdigit() for c in p)) and p.lower() not in owners | _SENTENCE_OPENERS
 
 
 def advisory_names_vendor(row: Dict, vendor_name: str) -> bool:
@@ -525,7 +715,7 @@ def advisory_names_vendor(row: Dict, vendor_name: str) -> bool:
     ponytail: a substring test inside one clause, not a parser. It reads the
     convention NVD descriptions happen to follow, so an advisory phrased
     differently -- no version marker, or the product named only in a later
-    sentence -- falls back to the first sentence and may be kept. Prefer
+    sentence -- is searched whole and may be kept. Prefer
     keeping a mislabelled row to dropping a real one: this decides what may be
     *cited as a vendor's own record*, and a false drop silently removes real
     evidence.
@@ -533,16 +723,75 @@ def advisory_names_vendor(row: Dict, vendor_name: str) -> bool:
     want = (vendor_name or "").strip().lower()
     if not want:
         return True
+    # The project's own name (vendor_kb.json `nvd_keywords`) names it too:
+    # "In CPython 3.13 and earlier, the tarfile module ..." is Python's.
+    if any(advisory_names_vendor(row, alt) for alt in _project_names(want)):
+        return True
     text = " ".join(str(row.get(f) or "") for f in
                     ("notes", "versionReleaseNotes")).strip()
     if not text:
         return True                      # nothing to read: not evidence of a mismatch
+    # The kernel's own CVEs name their product in the preamble; what follows
+    # is a subsystem ("rust: configfs: ...", "btrfs: ..."), not another
+    # product. "Is it safe to update rust?" said Patch now on two of them
+    # (live check, 2026-11-22).
+    if text.lower().startswith("in the linux kernel, the following vulnerability"):
+        return want in ("linux", "linux kernel", "kernel")
+    # "In the nrfconnect/ncs-zigbee repository, ..." names whose code it is, the
+    # same way the kernel preamble does; a later "GitHub Pages" or "GitHub
+    # Actions" is where that repository runs, not the product (sweep, 2026-11-23).
+    repo = re.match(r"\s*in the ([\w.-]+/[\w.-]+) repository\b", text, re.I)
+    if repo:
+        return re.search(rf"(?<![\w-]){re.escape(want)}(?![\w-])", repo.group(1).lower()) is not None
+    # For Linux itself, a CVE has to say "Linux kernel". The feed files
+    # "Linux Foundation Magma", "TeamViewer ... for Linux", hMailServer's Linux
+    # builds and EilikO Linux robot firmware under it too (9 of 21 rows on a
+    # live check, 2026-11-22) and each one added to the Patch-now count.
+    # ponytail: a distro-level CVE that never says "Linux kernel" is dropped
+    # here; loosen if one turns up.
+    if want in ("linux", "linux kernel", "kernel"):
+        return "linux kernel" in text.lower()
 
+    if other_wordpress_plugin(text, want) or foreign_name_before(text, want):
+        return False
     m = _VERSION_MARKER.search(text)
     # The marker's own sentence, or the first one when there is no marker.
-    span = text[:m.start()] if m else text
-    span = re.split(r"[.!?]\s", span)[-1] if m else re.split(r"[.!?]\s", span)[0]
-    return want in span.lower()
+    # With no marker the product may be named in any sentence: Mozilla's
+    # advisories read "Use-after-free in the Audio/Video: Playback component.
+    # This vulnerability was fixed in Firefox 160.0.1", and reading only the
+    # first sentence dropped every real Firefox CVE (sweep, 2026-11-22). Keeping
+    # a mislabelled row is the cheaper error, so the whole text is searched.
+    span = re.split(r"[.!?]\s", text[:m.start()])[-1] if m else text
+    # The whole name, not a fragment of another one: "falcon-rust",
+    # "django-page-cms", "util-linux", "Rustrak" and "github.com/octo-sts" each
+    # contain the vendor's name and are not the vendor (sweep, 2026-11-21).
+    # "GitHub Action(s)" names someone's CI workflow or a third-party action
+    # (JetBrains Junie GitHub Action), not GitHub; GitHub's own runner stays.
+    # A path component (".github/workflows") is not the product either.
+    # "The devalue package for npm", "the connect-xcors npm package", "the
+    # fastjsonschema Python package": the registry or language a package is
+    # published for, not the product (NVD "npm" search, 2026-11-22). Likewise
+    # "the hyper-staticfile Rust crate" and "Apache Arrow Rust (`parquet`
+    # crate)": a library written in Rust, not Rust (sweep, 2026-11-23).
+    # The product as a platform: "OneCLI 5.5.0 for Linux", "Acronis Backup
+    # plugin (Linux)", "a .desktop file on Linux", "Linux Foundation Magma",
+    # "the Linux builds of hMailServer", "EilikO Linux robot firmware" --
+    # eleven of releasetrain's linux advisories, quoted for Fedora 44
+    # (live check, 2026-11-22). "Chrome on Android" is Chrome's, not Android's.
+    # ponytail: a platform named only in a list ("Windows, macOS, Linux") still
+    # passes; a list rule would also drop "affects Chrome, Firefox and Edge".
+    # The same holds down a list ("Supremo for Windows and macOS", "(Windows,
+    # macOS, Linux, BSD)") and for a build architecture ("Linux x86-64"), so
+    # the list is removed before the search. Apple's "fixed in iOS 26.7.1 and
+    # iPadOS 26.7.1, macOS Sequoia 15.8.1" follows neither "for", "on" nor
+    # "(", and stays.
+    span = _PLATFORM_LIST.sub(" ", span.lower())
+    return re.search(rf"(?<![\w./(-])(?<!for )(?<!on ){re.escape(want)}(?![\w/-]|\.\w)"
+                     r"(?!\s+actions?\b(?!\s+runner))(?!\s+(?:packages?|modules?|crates?)\b)"
+                     r"(?!\s*\(\s*`?[\w.-]+`?\s+crates?\))"
+                     r"(?!\s+(?:foundation|builds?|installers?)\b)(?!\s+(?:\w+\s+)?firmware\b)"
+                     r"(?!\s+(?:x86|x64|amd64|arm64|aarch64|i386)\b)",
+                     span) is not None
 
 
 def classify_record(row: Dict) -> str:
@@ -652,7 +901,41 @@ def describe_record(row: Dict) -> str:
 
     cve = advisory_id(row)
     head = cve or f"{product} advisory"
+    # The feed's version field on a CVE row is often junk ("linux 6.885580.0",
+    # "309.784531.0"); the CVE is real, so keep it and drop only the version.
+    # ponytail: a second dotted component >= 1000 is never a release (calver
+    # has YYYY first, Chrome's big number is third); revisit if one turns up.
+    if re.match(r"\d+\.\d{4,}(?:\.|$)", version):
+        version = ""
+    # A kernel CVE's description never states the affected range, so the feed
+    # takes the first version-like string in its free text: "hw2.1" from a
+    # Tested-on line, "DWC_usb31 v2.00a", the kernel a reporter booted ("Not
+    # tainted 7.2.0-rc7"). "CVE-2026-97442 (affects linux 2.1.0)" reached a
+    # demo answer (sweep, 2026-11-23); 12 of 12 kernel rows on the linux page
+    # had such a version.
+    notes = str(row.get("notes") or row.get("versionReleaseNotes") or "")
+    if notes.lstrip().lower().startswith("in the linux kernel, the following vulnerability"):
+        version = ""
+    # With no product in the question nothing has checked the feed's product
+    # field, and its mitre bot guesses it from the CVE text: "3" for phpBB,
+    # "vulnerability", "booking" (sweep, 2026-11-23: "CVE-2026-134927 (affects 3
+    # 3.3.19)"), or labels a WordPress plugin's version as WordPress's. Print
+    # the product only when it is a real name the CVE's own text is about. On
+    # /api/v/ (2026-11-23) this keeps 161 of 685 such labels.
+    if notes and (not _searchable(product) or product.lower() in _FEED_GUESSES
+                  or not advisory_names_vendor(row, product)):
+        version = ""
     return f"{head} (affects {product} {version})" if version else head
+
+
+# Ordinary words the feed's bot files CVEs under that `_searchable` lets through
+# (counted on /api/v/, 2026-11-23). ponytail: a stopword list; the bot's guess
+# is upstream's and cannot be fixed here.
+_FEED_GUESSES = frozenset({
+    "automation", "booking", "builder", "crm", "csv", "embedded", "force",
+    "framework", "html", "kit", "lite", "otp", "sql", "submit", "ultimate",
+    "unknown", "url",
+})
 
 
 # Subreddit -> catalog product. The community feed carries no product field at
@@ -749,8 +1032,12 @@ def filter_community(rows: Iterable[Dict], vendors: Sequence[VendorMatch],
     for r in rows:
         sub = subreddit_vendor(r.get("subreddit", ""))
         title = str(r.get("title", "")).lower()
+        # A generic part in the title counts as the product: "Microsoft says
+        # November security updates cause printing issues" never says Windows.
         if (sub and sub in wanted) or any(
-                re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", title) for w in wanted):
+                re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", title)
+                for w in wanted | {p for v in vendors for p in v.parts
+                                   if p in _GENERIC_PARTS}):
             out.append(r)
 
     return [r for r in out if on_subject(r)] if pats else out

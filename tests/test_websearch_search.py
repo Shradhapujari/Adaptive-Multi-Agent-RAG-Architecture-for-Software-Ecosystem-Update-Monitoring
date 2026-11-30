@@ -9,7 +9,16 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import pytest  # noqa: E402
+
 import websearch  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _backend(monkeypatch):
+    """_ddg is stubbed below; without this, a host lacking the ddgs package
+    returns "no backend" before the stub is ever called."""
+    monkeypatch.setattr(websearch, "available", lambda: True)
 
 
 def _no_sleep(monkeypatch):
@@ -75,3 +84,11 @@ def test_web_doc_text_is_normalised():
     CVE id split by one was invisible to the regex."""
     d = websearch._to_doc(0, {"title": "t", "body": "fixes CVE\u200b-2026-1234", "href": "https://x.org"})
     assert "\u200b" not in d["text"] and d["cves"] == ["CVE-2026-1234"]
+
+
+def test_body_that_repeats_the_title_is_not_prefixed_with_it():
+    """The Independent's news body opened with its own title, so the quote
+    read the headline twice (Microsoft outage, 2026-11-23)."""
+    t = "What caused the global Microsoft outage? Why Outlook went down"
+    d = websearch._to_doc(0, {"title": t, "body": t + " - and how", "href": "https://x.org"})
+    assert d["text"].count("What caused") == 1

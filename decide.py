@@ -53,6 +53,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from eval_harness.benchmarks import extract_versions
 from guardrail import normalize
+import vendor as _vendor_rules
 
 VERDICTS = ("patch_urgently", "hold", "update_with_caveat", "safe",
             "insufficient_evidence")
@@ -145,6 +146,10 @@ def _vendor_tokens(vendors: Iterable[str]) -> set:
     out = set()
     for v in vendors:
         out |= {w for w in _WORD_RE.findall(str(v).lower()) if len(w) > 2}
+        # The project's own name is the product's too: "In CPython 3.13 ..."
+        # is a Python advisory (vendor_kb.json `nvd_keywords`).
+        out |= {w for x in KB.get(str(v).lower(), {}).get("nvd_keywords", ())
+                for w in _WORD_RE.findall(x.lower())}
     return out
 
 
@@ -162,18 +167,27 @@ _PREDICATE = re.compile(
 # subject, the product only shows up in the fix clause). Capture stops at the
 # first comma/period/semicolon, so a cross-vendor row -- "fixed in Metabase
 # 1.2, also affects MySQL" -- keeps only "Metabase 1.2" and is still rejected.
+# "identified/found in" is the other weakness-first shape: GitHub's own CNA
+# writes "A stored cross-site scripting vulnerability was identified in GitHub
+# Enterprise Server that allowed ..." and fixes "in versions 3.17.12", so
+# without it every GHES advisory was not-about-GitHub (sweep 5, 2026-11-25).
 _FIX_CLAUSE = re.compile(
-    r"\b(?:fixed|patched|resolved|addressed|mitigated)\s+in\s+([^.,;]{0,40})", re.I)
+    r"\b(?:fixed|patched|resolved|addressed|mitigated|identified|found|discovered"
+    r"|reported)\s+in\s+([^.,;]{0,40})", re.I)
 
 
 _PLATFORM_PREP = re.compile(r"\b(?:on|for)\b", re.I)
+# _owns also cuts at "by": "artifacts hosted by GitHub", "links supplied by
+# the GitHub server" name the service the affected software talks to.
+_OWNER_CUT = re.compile(r"\b(?:on|for|by)\b", re.I)
 
 # A component built *for* the product, named after it: "MariaDB Connector/
 # Node.js", "the foo Node.js driver", "a WordPress plugin". The product token
-# is there, but another vendor owns the affected artifact.
+# is there, but another vendor owns the affected artifact. "Linux Foundation
+# Magma" and "the Linux builds of hMailServer" are the same shape.
 _COMPONENT_AFTER = re.compile(
     r"\s*(?:connectors?|drivers?|modules?|packages?|plugins?|extensions?|add-?ons?"
-    r"|sdks?|bindings?|wrappers?|adapters?)\b", re.I)
+    r"|sdks?|bindings?|wrappers?|adapters?|foundation|(?:builds?|installers?)\s+of)\b", re.I)
 
 # Hand-curated per-product exclusions (data/vendor_kb.json): names that appear
 # in a product's advisory subjects without the product owning the advisory.
@@ -250,11 +264,17 @@ def _owns(segment: str, vtoks: set, exclude: Sequence[str] = ()) -> bool:
     after "on"/"for" (VeraCrypt on macOS), as the target of a component named
     after it (Connector/Node.js, "Node.js driver"), or next to a name the
     knowledge store lists for that product (iTerm2 on macOS)."""
-    head = _PLATFORM_PREP.split(segment.lower(), maxsplit=1)[0]
+    head = _OWNER_CUT.split(segment.lower(), maxsplit=1)[0]
     if any(x in head for x in exclude):
         return False
     for v in vtoks:
-        for m in re.finditer(re.escape(v), head):
+        # Whole word only: a name joined by "-", "_", "/" or a dotted suffix
+        # is another product built on this one -- falcon-rust, util-linux,
+        # install-artifact-from-github, github.com/octo-sts -- and the raw
+        # substring test made all of them "affects rust/linux/github"
+        # advisories in the 2026-11-21 demo sweep.
+        for m in re.finditer(r"(?<![a-z0-9_./@-])" + re.escape(v)
+                             + r"(?![a-z0-9_/@-]|\.[a-z0-9])", head):
             if head[:m.start()].endswith("/") or _COMPONENT_AFTER.match(head, m.end()):
                 continue
             return True
@@ -300,7 +320,11 @@ def _subject_names_product(d: dict, vtoks: set, exclude: Sequence[str] = ()) -> 
     # "prior to" there and counted for a Node.js question (2026-11-12). The
     # first sentence stands in for the subject -- when it names the product at
     # all; a bare "CVE-2026-1234" still abstains.
-    subject = (body[:m.start()] if m else re.split(r"(?<=[.;])\s", body, maxsplit=1)[0]).lower()
+    # Never past the first sentence: "A ... flaw has been found in ... the
+    # pulp_python package. ... a Python distribution that has a remote" put
+    # "Python" in the subject because the first predicate was two sentences
+    # on (sweep, 2026-11-26).
+    subject = re.split(r"(?<=[.;])\s", body[:m.start()] if m else body, maxsplit=1)[0].lower()
     if not m and not any(v in subject for v in vtoks):
         return True
     # Within the subject, a name after "on"/"for" is the platform the product
@@ -359,7 +383,12 @@ def kev_owns(d: dict, vendors: Sequence[str], exclude: Sequence[str] = ()) -> bo
             names = vtoks | {p.lower() for p in kb.get("kev_products", ())}
             if _tokens(head) & names or _subject_names_product(d, vtoks, exclude):
                 return True
-        elif _tokens(_PLATFORM_PREP.split(f"{vend} {prod}", maxsplit=1)[0]) & vtoks:
+        # With no owner on file, every word of the name must be there: one
+        # shared word is not the product. "vs code" matched Collabora's
+        # "Built-in CODE Server" and "Code Aurora" on "code" alone and said
+        # Patch now (sweep, 2026-11-23).
+        elif set(_WORD_RE.findall(str(v).lower())) <= set(_WORD_RE.findall(
+                _PLATFORM_PREP.split(f"{vend} {prod}", maxsplit=1)[0])):
             return True
     return False
 
@@ -431,6 +460,10 @@ def _about(d: dict, vtoks: set, qtoks: set, exclude: Sequence[str] = (),
         return kev_owns(d, vendors, exclude)
     if vtoks and d.get("source") in ADVISORY and _lacks_required_word(d, vendors):
         return False
+    if vtoks and d.get("source") in ADVISORY and vendors and all(
+            _vendor_rules.other_wordpress_plugin(_text(d), v)
+            or _vendor_rules.foreign_name_before(_text(d), v) for v in vendors):
+        return False
     if vtoks:
         if not toks & vtoks:
             return False
@@ -498,7 +531,10 @@ def decide(pool: Sequence[dict], question: str, vendors: Iterable[str] = (),
     # exploitation. Whether the version was confirmed shows in `confidence`.
     advisories = [d for d in about if d.get("source") in ADVISORY
                   and _CVE_RE.search(_text(d) + " " + str(d.get("url", "")))]
-    advisories = [d for d in advisories if not _stale(d, pool, asked)]
+    # `legacy`: a KEV entry the console shows as history (added over a year
+    # ago, app_1._show_cve). Java's 2013 JRE rows said Patch now on a question
+    # about the newest Java (sweep, 2026-11-23).
+    advisories = [d for d in advisories if not _stale(d, pool, asked) and not d.get("legacy")]
     releases = [d for d in on_version if d.get("source") in RELEASE]
     reports = [d for d in on_version
                if d.get("source") in COMMUNITY and _PROBLEM_RE.search(_text(d))]
