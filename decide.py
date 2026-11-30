@@ -380,7 +380,11 @@ _PLATFORM_VARIANT = re.compile(
 # CVE-2026-130020 "... in the Graphics: CanvasWebGL component on Android. This
 # vulnerability was fixed in Firefox 160.0.1." (live, 2026-11-20). Mobile only:
 # a "component on Windows" bug is still about the desktop build a bare question asks about.
-_COMPONENT_ON_MOBILE = re.compile(r"\bcomponent\s+on\s+(android|ios|iphone|ipad)\b")
+# So is "component on Android and Windows": a desktop platform anywhere later
+# in the sentence keeps the advisory, since dropping it would be a false green.
+_COMPONENT_ON_MOBILE = re.compile(
+    r"\bcomponent\s+on\s+(android|ios|iphone|ipad)\b"
+    r"(?![^.]*\b(?:windows|macos|mac|linux|desktop)\b)")
 
 
 def _platform_variant_mismatch(d: dict, vtoks: set, qtoks: set) -> bool:

@@ -7,6 +7,8 @@ from __future__ import annotations
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import decide
@@ -60,6 +62,19 @@ def test_a_desktop_component_on_a_platform_still_counts():
     # "Firefox" question asks about; only the mobile platforms are split off.
     assert _about("Use-after-free in the Audio component on Windows. "
                   "This vulnerability was fixed in Firefox 160.0.1.")
+
+
+@pytest.mark.parametrize("platforms", ["Android and Windows", "Android, iOS and desktop",
+                                       "Android or Linux", "iOS and macOS"])
+def test_a_component_on_mobile_and_desktop_still_counts(platforms):
+    # Dropping these hides a bug the desktop build has: a false green.
+    assert _about(f"Use-after-free in the WebRTC component on {platforms}. "
+                  "This vulnerability was fixed in Firefox 160.0.1.")
+
+
+def test_a_component_on_mobile_platforms_only_is_not_about_desktop_firefox():
+    assert not _about("Use-after-free in the WebRTC component on Android and iOS. "
+                      "This vulnerability was fixed in Firefox 160.0.1.")
 
 
 def test_mac_is_macos_on_the_question_side():
