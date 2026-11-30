@@ -11,6 +11,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+import pytest
+
 import decide as D
 
 Q = "Is Ubuntu 24.04 safe to upgrade to?"
@@ -433,3 +435,17 @@ def test_an_old_advisory_naming_the_asked_version_still_counts():
                date="2022-03-03"),
             _d(2, "vendor_releases", "Ubuntu 26.04 LTS released", date="2026-04-25")]
     assert D.decide(pool, "Is Ubuntu 20.04 safe to keep?", V).verdict == "patch_urgently"
+
+
+@pytest.mark.parametrize("hidden", ["­", "​", "⁠"], ids=["soft-hyphen", "zero-width", "word-joiner"])
+def test_an_invisible_character_in_the_product_name_does_not_hide_the_advisory(hidden):
+    # `_text` reads through normalize(), but the subject test read the raw
+    # body: "Fire­fox" (a soft hyphen from scraped HTML) was not Firefox,
+    # the advisory was dropped, and a release note made it `safe` (E2,
+    # 2026-11-29: 4 of 72 frozen patch pools went safe this way).
+    pool = [{"doc_id": "k1", "source": "cisa_kev", "date": "2026-10-01",
+             "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-1234",
+             "title": "[CISA KEV] Mozilla Firefox Use-After-Free Vulnerability",
+             "text": f"Mozilla Fire{hidden}fox contains a use-after-free vulnerability."},
+            _d(2, "vendor_releases", "Firefox 150.0 release notes", "Firefox 150.0", date="2026-09-01")]
+    assert D.decide(pool, "Is it safe to update Firefox?", ["Firefox"]).verdict == "patch_urgently"

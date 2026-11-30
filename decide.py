@@ -308,7 +308,9 @@ def _subject_names_product(d: dict, vtoks: set, exclude: Sequence[str] = ()) -> 
     verdict. A community post opens with whatever its author typed, so the
     same test there would reject "Updates are broken after the upgrade".
     """
-    body = str(d.get("text") or d.get("detail") or "").strip()
+    # Read like every other rule here: a soft hyphen or zero-width character
+    # in "Fire\u00adfox" otherwise hides the product and drops the advisory.
+    body = normalize(str(d.get("text") or d.get("detail") or "")).strip()
     if not body:
         return True
     m = _PREDICATE.search(body)
