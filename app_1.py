@@ -356,6 +356,7 @@ def fetch_community_feedback(query: str, limit: int = 5) -> list:
             "subreddit":  p.get("subreddit", ""),
             "url":        p.get("url", ""),
             "score":      p.get("score", 0),
+            "author":     p.get("author", ""),
             "sentiment":  "Positive" if p.get("metadata", {}).get("predicted", {}).get("positiveScore", 0) > 0.5 else "Neutral",
             "date":       p.get("created_utc", "")[:10],
             "is_cve":     p.get("isAboutCve", False),
@@ -762,8 +763,10 @@ def _decide_pool(results: dict) -> list:
                 "source": source,
                 "url": d.get("url", ""),
                 "date": d.get("date", ""),
-                # KEV's own vendor/product fields: decide attributes by these.
-                **{k: d[k] for k in ("kev_vendor", "kev_product", "legacy") if d.get(k)},
+                # KEV's own vendor/product fields: decide attributes by these;
+                # author: decide counts problem reports by poster.
+                **{k: d[k] for k in ("kev_vendor", "kev_product", "legacy", "author")
+                   if d.get(k)},
             })
     return out
 

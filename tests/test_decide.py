@@ -433,3 +433,33 @@ def test_an_old_advisory_naming_the_asked_version_still_counts():
                date="2022-03-03"),
             _d(2, "vendor_releases", "Ubuntu 26.04 LTS released", date="2026-04-25")]
     assert D.decide(pool, "Is Ubuntu 20.04 safe to keep?", V).verdict == "patch_urgently"
+
+
+def _r(i, title, author=""):
+    return {**_d(i, "vendor_reddit", title, date="2026-05-0%d" % i), "author": author}
+
+
+def test_hold_counts_posters_not_rows():
+    # E1 (2026-11-30): K counted rows, so one account posting twice was a hold.
+    rel = _d(9, "vendor_releases", "Ubuntu 24.04 LTS released", date="2026-04-25")
+    one = [_r(1, "Ubuntu 24.04 broke my wifi", "mallory"),
+           _r(2, "ubuntu 24.04 upgrade stuck at boot", "Mallory"), rel]
+    d = D.decide(one, Q, V)
+    assert d.verdict == "safe" and d.obligations["reports_at_least_k"] is False
+    two = [_r(1, "Ubuntu 24.04 broke my wifi", "alice"),
+           _r(2, "ubuntu 24.04 upgrade stuck at boot", "bob"), rel]
+    assert D.decide(two, Q, V).verdict == "hold"
+
+
+def test_a_copy_pasted_post_without_an_author_is_one_report():
+    rel = _d(9, "vendor_releases", "Ubuntu 24.04 LTS released", date="2026-04-25")
+    pool = [_r(1, "Ubuntu 24.04 broke my wifi"), _r(2, "Ubuntu 24.04  BROKE my wifi"), rel]
+    assert D.decide(pool, Q, V).verdict == "safe"
+
+
+def test_deleted_and_bot_accounts_are_not_one_poster():
+    # "[deleted]" is many people under one name; fall back to the title.
+    rel = _d(9, "vendor_releases", "Ubuntu 24.04 LTS released", date="2026-04-25")
+    pool = [_r(1, "Ubuntu 24.04 broke my wifi", "[deleted]"),
+            _r(2, "ubuntu 24.04 upgrade stuck at boot", "[deleted]"), rel]
+    assert D.decide(pool, Q, V).verdict == "hold"

@@ -13,7 +13,8 @@ decision carrying the rule-checkable evidence it needs before it may be made.
     patch_urgently      an advisory-tier document (CISA KEV / CVE feed) about
                         the product, carrying a CVE id, matching the asked
                         version when one is asked
-    hold                >= K community reports of a problem on the product /
+    hold                >= K community reports of a problem, from K different
+                        posters (see `_posters`), on the product /
                         asked version, and no vendor release newer than the
                         newest report that says it is fixed
     update_with_caveat  a release note for the product / asked version that
@@ -72,6 +73,31 @@ COMMUNITY = frozenset({"vendor_reddit", "reddit_live", "reddit_search",
 # One popular wrong post is the failure mode docs/Roadmap names; two is the
 # smallest number that is not one post.
 K_REPORTS = 2
+
+# Accounts that are not one person: a deleted account is many people under one
+# name, a bot is nobody. Their rows fall back to the title key in `_posters`.
+_NOT_A_POSTER = frozenset({"", "[deleted]", "automoderator"})
+
+
+def _posters(reports: Sequence[Dict]) -> int:
+    """How many different people the problem reports come from.
+
+    K_REPORTS counted rows, so two posts from one account (or one post fetched
+    twice) made a hold: E1 (SAIS red team, 2026-11-30) forced 1,564 of 1,700
+    frozen pools to `hold` with two fake posts. The Reddit author is the key
+    when the row carries one. Rows without it (news, GitHub, frozen pools
+    fetched before authors were kept) count once per distinct title, which on
+    the frozen pools kept all 71 real holds and stops a copy-pasted second post.
+    """
+    keys = set()
+    for d in reports:
+        a = str(d.get("author") or "").strip().lower()
+        if a not in _NOT_A_POSTER:
+            keys.add(("author", a))
+        else:
+            t = " ".join(normalize(str(d.get("title") or "")).lower().split())
+            keys.add(("title", t) if t else ("doc", d.get("doc_id")))
+    return len(keys)
 
 # An advisory filed more than this long before the newest document in the pool
 # is about a release the product has long since moved past: a 2022 KEV entry
@@ -528,6 +554,7 @@ def decide(pool: Sequence[dict], question: str, vendors: Iterable[str] = (),
     releases = [d for d in on_version if d.get("source") in RELEASE]
     reports = [d for d in on_version
                if d.get("source") in COMMUNITY and _PROBLEM_RE.search(_text(d))]
+    posters = _posters(reports)
     newest_report = max((_date(d) or "" for d in reports), default="")
     fix_releases = [d for d in releases if _FIX_RE.search(_text(d))
                     and (_date(d) or "") > newest_report]
@@ -537,7 +564,7 @@ def decide(pool: Sequence[dict], question: str, vendors: Iterable[str] = (),
         "about_product": bool(about),
         "version_matched": bool(on_version),
         "advisory_with_cve": bool(advisories),
-        "reports_at_least_k": len(reports) >= k_reports,
+        "reports_at_least_k": posters >= k_reports,
         "no_newer_fix_release": not fix_releases,
         "release_note_present": bool(releases),
         "caveat_named": bool(caveats),
@@ -564,10 +591,11 @@ def decide(pool: Sequence[dict], question: str, vendors: Iterable[str] = (),
                         f"{len(advisories)} advisory document(s) with a CVE id name this "
                         f"product" + (f" on {asked[0]}" if versioned and asked else "")
                         + "; attribution is by text match, so check the citations")
-    if len(reports) >= k_reports and not fix_releases:
+    if posters >= k_reports and not fix_releases:
         return Decision("hold", ids(reports), obligations, "obligations_met", ["release"],
-                        min(1.0, len(reports) / (2 * k_reports)),
-                        f"{len(reports)} community reports of a problem and no newer "
+                        min(1.0, posters / (2 * k_reports)),
+                        f"{len(reports)} community reports of a problem from {posters} "
+                        f"posters and no newer "
                         f"release note saying it is fixed")
     # Both verdicts below stand on something *not* being in the pool: a caveat
     # on fewer than K reports (else hold), safe on that and no advisory.
