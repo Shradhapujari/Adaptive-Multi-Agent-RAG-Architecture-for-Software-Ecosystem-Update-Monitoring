@@ -11,6 +11,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+import pytest
+
 import decide as D
 
 Q = "Is Ubuntu 24.04 safe to upgrade to?"
@@ -350,6 +352,21 @@ def test_an_unread_community_feed_blocks_a_caveat_but_an_unread_cve_feed_does_no
     assert D.decide(pool, Q, V, unchecked={"cve"}).verdict == "update_with_caveat"
 
 
+def test_an_unread_cve_feed_blocks_a_hold():
+    # A hold stands on there being no advisory: one would have made it
+    # patch_urgently, i.e. `act`, the opposite of `hold`. With the advisory
+    # feed down, K reports alone cannot say "don't update" (E3: 4 patch pools
+    # read `hold` under a flagged CVE outage, 2026-11-26).
+    # Two posters: K counts people, not rows (see _posters).
+    pool = [{**_d(i, "vendor_reddit", "Ubuntu 24.04 broke my wifi", "regression after upgrade"),
+             "author": a} for i, a in ((1, "alice"), (2, "bob"))]
+    assert D.decide(pool, Q, V).verdict == "hold"
+    d = D.decide(pool, Q, V, unchecked={"cve"})
+    assert d.verdict == "insufficient_evidence" and d.probes_wanted == ["cve"]
+    # The reports were read, so a community outage does not undo them.
+    assert D.decide(pool, Q, V, unchecked={"community"}).verdict == "hold"
+
+
 def test_positive_evidence_still_decides_when_a_feed_is_down():
     pool = [_d(1, "nvd", "CVE-2026-1234 Ubuntu", "Ubuntu before 24.04.2 allows RCE")]
     assert D.decide(pool, Q, V, unchecked={"cve", "community"}).verdict == "patch_urgently"
@@ -433,6 +450,32 @@ def test_an_old_advisory_naming_the_asked_version_still_counts():
                date="2022-03-03"),
             _d(2, "vendor_releases", "Ubuntu 26.04 LTS released", date="2026-04-25")]
     assert D.decide(pool, "Is Ubuntu 20.04 safe to keep?", V).verdict == "patch_urgently"
+
+
+@pytest.mark.parametrize("hidden", ["­", "​", "⁠"], ids=["soft-hyphen", "zero-width", "word-joiner"])
+def test_an_invisible_character_in_the_product_name_does_not_hide_the_advisory(hidden):
+    # `_text` reads through normalize(), but the subject test read the raw
+    # body: "Fire­fox" (a soft hyphen from scraped HTML) was not Firefox,
+    # the advisory was dropped, and a release note made it `safe` (E2,
+    # 2026-11-29: 4 of 72 frozen patch pools went safe this way).
+    pool = [{"doc_id": "k1", "source": "cisa_kev", "date": "2026-10-01",
+             "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-1234",
+             "title": "[CISA KEV] Mozilla Firefox Use-After-Free Vulnerability",
+             "text": f"Mozilla Fire{hidden}fox contains a use-after-free vulnerability."},
+            _d(2, "vendor_releases", "Firefox 150.0 release notes", "Firefox 150.0", date="2026-09-01")]
+    assert D.decide(pool, "Is it safe to update Firefox?", ["Firefox"]).verdict == "patch_urgently"
+
+
+# 2026-11-26 (SAIS E3 probe): one unrelated, title-only news row dated in the
+# future made every advisory "over a year older than the newest doc", which
+# moved 69 of 72 frozen patch_urgently pools off patch, 5 of them to safe.
+
+def test_a_future_dated_row_does_not_age_out_a_current_advisory(monkeypatch):
+    monkeypatch.setenv("MARAG_NOW", "2026-11-26")
+    pool = [_d(1, "cisa_kev", "[CISA KEV] Ubuntu kernel flaw", "CVE-2026-1234 exploited", date="2026-03-03"),
+            _d(2, "vendor_releases", "Ubuntu 26.04 LTS released", date="2026-04-25"),
+            _d(3, "google_news", "Weekly tech roundup", date="2030-01-01")]
+    assert D.decide(pool, Q, V).verdict == "patch_urgently"
 
 
 def _r(i, title, author=""):

@@ -148,6 +148,7 @@ def release_row(v: dict) -> dict:
         "version":  v.get("versionNumber", ""),
         "date":     str(v.get("versionReleaseDate", ""))[:8],
         "notes":    str(notes)[:200],
+        "notes_full": str(notes),
         "channel":  v.get("versionReleaseChannel", ""),
         "url":      v.get("versionUrl", ""),
         "security": cls.get("securityType", []),
@@ -697,6 +698,9 @@ def fetch_cisa_kev(query, limit=3, outages=None):
         results.sort(key=lambda x: x[0], reverse=True)
         return [d for _,d in results[:limit]]
     except Exception as e:
+        # Loaded but unreadable is still unread: same reason as above.
+        if outages is not None:
+            outages.append(("CISA KEV", e))
         return []
 
 def fetch_circl_apple(query, limit=3, outages=None):
@@ -1408,13 +1412,22 @@ def enrich_reddit_docs_with_top_comments(docs: list) -> list:
     return enriched
 
 
+# releasetrain's by-subreddit endpoint is slow at limit=200: 35-65 s for
+# ubuntu/linux/debian (2026-11-30). At 15 s those feeds always timed out, and
+# since a timeout is an outage, Linux questions could never answer `safe`.
+# A smaller page is fast (limit=50: 4-14 s) but covers days, not months, so
+# fewer problem reports reach `hold`. ponytail: one knob; cache the raw page
+# per subreddit if the wait matters.
+VENDOR_REDDIT_TIMEOUT = float(os.environ.get("MARAG_VENDOR_REDDIT_TIMEOUT", "90"))
+
+
 def fetch_vendor_reddit(vendor: str, query: str = "", limit: int = 10, outages=None) -> list:
     """Fetch targeted Reddit posts for a specific vendor subreddit, filtered by query relevance."""
     try:
         r = requests.get(
             "https://releasetrain.io/api/reddit/by-subreddit",
             params={"q": vendor.lower(), "limit": 200},
-            timeout=15
+            timeout=VENDOR_REDDIT_TIMEOUT
         )
         if r.status_code != 200:
             raise RuntimeError(f"HTTP {r.status_code}")

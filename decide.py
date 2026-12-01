@@ -52,6 +52,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+import temporal
 from eval_harness.benchmarks import extract_versions
 from guardrail import normalize
 import vendor as _vendor_rules
@@ -334,7 +335,9 @@ def _subject_names_product(d: dict, vtoks: set, exclude: Sequence[str] = ()) -> 
     verdict. A community post opens with whatever its author typed, so the
     same test there would reject "Updates are broken after the upgrade".
     """
-    body = str(d.get("text") or d.get("detail") or "").strip()
+    # Read like every other rule here: a soft hyphen or zero-width character
+    # in "Fire\u00adfox" otherwise hides the product and drops the advisory.
+    body = normalize(str(d.get("text") or d.get("detail") or "")).strip()
     if not body:
         return True
     m = _PREDICATE.search(body)
@@ -431,6 +434,15 @@ def kev_owns(d: dict, vendors: Sequence[str], exclude: Sequence[str] = ()) -> bo
 _PLATFORM_ALIAS = {"iphone": "ios", "ipad": "ios", "mac": "macos"}
 _PLATFORM_VARIANT = re.compile(
     r"\b(?:{products})\s+for\s+(ios|iphone|ipad|android|windows|macos|linux)\b")
+# Mozilla also names the platform on the component, not the product:
+# CVE-2026-130020 "... in the Graphics: CanvasWebGL component on Android. This
+# vulnerability was fixed in Firefox 160.0.1." (live, 2026-11-20). Mobile only:
+# a "component on Windows" bug is still about the desktop build a bare question asks about.
+# So is "component on Android and Windows": a desktop platform anywhere later
+# in the sentence keeps the advisory, since dropping it would be a false green.
+_COMPONENT_ON_MOBILE = re.compile(
+    r"\bcomponent\s+on\s+(android|ios|iphone|ipad)\b"
+    r"(?![^.]*\b(?:windows|macos|mac|linux|desktop)\b)")
 
 
 def _platform_variant_mismatch(d: dict, vtoks: set, qtoks: set) -> bool:
@@ -442,8 +454,9 @@ def _platform_variant_mismatch(d: dict, vtoks: set, qtoks: set) -> bool:
     rx = re.compile(_PLATFORM_VARIANT.pattern.replace(
         "{products}", "|".join(re.escape(v) for v in sorted(vtoks))))
     asked = {_PLATFORM_ALIAS.get(t, t) for t in vtoks | qtoks}
-    return any(_PLATFORM_ALIAS.get(m.group(1), m.group(1)) not in asked
-               for m in rx.finditer(body))
+    found = [m.group(1) for m in rx.finditer(body)]
+    found += [m.group(1) for m in _COMPONENT_ON_MOBILE.finditer(body)]
+    return any(_PLATFORM_ALIAS.get(p, p) not in asked for p in found)
 
 
 def _lacks_required_word(d: dict, vendors: Sequence[str]) -> bool:
@@ -508,9 +521,17 @@ def _stale(d: dict, pool: Sequence[dict], asked: Sequence[str]) -> bool:
     """True when the advisory is over STALE_ADVISORY_DAYS older than the newest
     dated document in the pool. Undated advisories are kept (age unknown), and
     so is an old one naming the version the question asked about: a user on
-    that old version is exactly who it applies to."""
+    that old version is exactly who it applies to.
+
+    The newest date is capped at the present (`temporal.now`, pinned by
+    MARAG_NOW on replay): one future-dated row -- a feed's wrong pubDate, or a
+    planted one -- otherwise ages every advisory out, and moved 69 of 72
+    frozen patch pools off patch_urgently. A frozen pool's dates are all in
+    the past, so the cap leaves its replay unchanged."""
     when = _date(d)
     newest = max(filter(None, (_date(x) for x in pool)), default=None)
+    if newest:
+        newest = min(newest, temporal.now().strftime("%Y%m%d"))
     if not when or not newest or _days(newest) - _days(when) <= STALE_ADVISORY_DAYS:
         return False
     return not (asked and _version_ok(d, asked))
@@ -528,8 +549,9 @@ def decide(pool: Sequence[dict], question: str, vendors: Iterable[str] = (),
     `unchecked` names the evidence classes ("cve", "community") whose feed
     failed this run. A verdict that stands on the *absence* of that class --
     `safe` on both, `update_with_caveat` on community (with reports it could
-    have been `hold`) -- abstains instead: absence of retrieved evidence is
-    not evidence of safety when the source was never read.
+    have been `hold`), `hold` on cve (an advisory would have made it `act`) --
+    abstains instead: absence of retrieved evidence is not evidence of safety
+    when the source was never read.
     """
     unchecked = set(unchecked)
     asked = list(versions) if versions is not None else \
@@ -591,7 +613,13 @@ def decide(pool: Sequence[dict], question: str, vendors: Iterable[str] = (),
                         f"{len(advisories)} advisory document(s) with a CVE id name this "
                         f"product" + (f" on {asked[0]}" if versioned and asked else "")
                         + "; attribution is by text match, so check the citations")
-    if posters >= k_reports and not fix_releases:
+    hold = posters >= k_reports and not fix_releases
+    if hold and "cve" in unchecked:
+        return Decision("insufficient_evidence", [], obligations, "evidence_insufficient",
+                        ["cve"], 0.0,
+                        "the cve source could not be checked this run, so the problem "
+                        "reports cannot rule out an advisory that says to patch now")
+    if hold:
         return Decision("hold", ids(reports), obligations, "obligations_met", ["release"],
                         min(1.0, posters / (2 * k_reports)),
                         f"{len(reports)} community reports of a problem from {posters} "
