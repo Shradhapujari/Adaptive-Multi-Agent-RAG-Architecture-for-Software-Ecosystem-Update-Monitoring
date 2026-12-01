@@ -1474,7 +1474,13 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     # No act/hold verdict when the live answer stands in for it: an outage,
     # EOL, comparison or how-to question with no update in it ("Is GitHub
     # down?" read "Patch now" off a feed advisory), or a package OSV cleared.
-    if (results.get("live") or {}).get("answer_only"):
+    # Nor when the question names no product: a verdict is about updating
+    # something. With no vendor decide falls back to two shared words, and
+    # "Any issues reported by Reddit users this week?" was "Safe to update"
+    # over a booking-plugin release (live, 2026-11-21). A live source that
+    # found the product by name (an OSV package) has named it.
+    live = results.get("live") or {}
+    if live.get("answer_only") or not (g.vendor_names or live.get("resolved")):
         results["decision"] = None
     # Same with web search off: "Which is more stable, Teams or Zoom?" read
     # "Patch now: 5 advisories ... I cannot find that information" (sweep,
