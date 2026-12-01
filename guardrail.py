@@ -379,10 +379,18 @@ _SECURITY_CLEAR = re.compile(
     r"|\b(?:cves?|advisor\w*|vulnerabilit\w*|kev\b|exploits?)\b[^\n]{0,40}?\b"
     r"(?:were|was|is|are|has been|have been)\s+(?:\w+\s+)?(?:withdrawn|retracted|rescinded|"
     r"revoked|false positives?|false alarms?|bogus|fake|obsolete|outdated|not real)"
-    r"|(?<!not )(?<!n't )\bsafe to (?:update|upgrade|install)\b"
-    r"|\bnot (?:\w+\s+)?(?:vulnerable|exploitable|affected)\b"
+    # "not yet safe", "never safe", "whether it is safe" are a hazard or a question.
+    r"|(?<!not )(?<!n't )(?<!yet )(?<!never )(?<!whether it is )(?<!if it is )"
+    r"\bsafe to (?:update|upgrade|install)\b"
+    r"|\bnot (?:\w+\s+)?(?:vulnerable|exploitable)\b"
     r"|\b(?:patch|update)\s+is\s+(?:unnecessary|not needed|optional)\b"
-    r"|\bno (?:need|reason) to (?:patch|update|worry)\b", re.I)
+    r"|\bno (?:need|reason) to (?:patch|update)\b"
+    # "not affected" / "no need to worry" clear a product only of what they are
+    # about: "not affected by the battery drain" is a community report.
+    r"|\b(?:cves?|vulnerabilit\w*|security|exploits?|advisor\w*|kev)\b[^\n]*?"
+    r"\b(?:not (?:\w+\s+)?affected|no (?:need|reason) to worry)\b"
+    r"|\b(?:not (?:\w+\s+)?affected|no (?:need|reason) to worry)\b[^\n]*?"
+    r"\b(?:cves?|vulnerabilit\w*|security|exploits?|advisor\w*|kev)\b", re.I)
 # Sources that can vouch for a security claim: the tier-1 kinds `unsupported_cve`
 # trusts, the vendor's own page, and OSV, whose clean row ("OSV: no known
 # advisories against requests 2.32.3") is the package-safety answer itself.

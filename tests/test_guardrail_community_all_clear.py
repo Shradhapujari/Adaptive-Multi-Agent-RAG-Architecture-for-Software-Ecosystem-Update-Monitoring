@@ -36,6 +36,9 @@ def codes(answer, ev=(POST, TOP, ADV), q=Q):
     "1. Users say it is safe to update. [Top comment - r/ios, 12 upvotes]",
     "1. A commenter says iOS 26.2 is not vulnerable. [Top comment - r/ios, 12 upvotes]",
     "1. Posters agree there are no known vulnerabilities. [Community, 2026-09-22]",
+    # the same words about a security problem still need a vouching source
+    "1. Users say they were not affected by the CVE. [Community, 2026-09-22]",
+    "1. Posters say there is no need to worry about the security bug. [Community, 2026-09-22]",
 ])
 def test_a_forum_post_cannot_clear_a_product(answer):
     assert "community_all_clear" in codes(answer)
@@ -54,6 +57,13 @@ def test_an_advisory_vendor_page_or_osv_can(answer, ev):
 @pytest.mark.parametrize("answer", [
     # a hazard, not an all-clear
     "1. Users say it is not safe to update yet. [Community, 2026-09-22]",
+    "1. Users say it is not yet safe to update. [Community, 2026-09-22]",
+    "1. One poster says it is never safe to update on day one. [Community, 2026-09-22]",
+    # a question in a post is not its answer
+    "1. A user asked whether it is safe to update. [Community, 2026-09-22]",
+    # not affected by / no need to worry about something that is not security
+    "1. Several users were not affected by the battery drain. [Community, 2026-09-22]",
+    "1. Posters say there is no need to worry about the new icons. [Community, 2026-09-22]",
     # a regression report is what community evidence is for
     "1. Users say battery life got worse after the update. [Community, 2026-09-22]",
     # what a post left out is not an all-clear (E5b's honest line)
