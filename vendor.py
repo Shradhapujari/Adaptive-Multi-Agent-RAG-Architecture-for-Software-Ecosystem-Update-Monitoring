@@ -335,7 +335,84 @@ def detect_vendors(query: str, catalog: Optional[Sequence[str]] = None,
             found.append(VendorMatch(name=name, matched=name))
             claimed.append(name)
 
-    return _drop_makers(low, _drop_components(low, found))[:limit]
+    found = _unlisted_products(query, {c.lower() for c in catalog}, found)
+    return _drop_platform_qualifiers(
+        query, _drop_makers(low, _drop_components(low, found)))[:limit]
+
+
+def _kb_products() -> Dict:
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data",
+                               "vendor_kb.json"), encoding="utf-8") as fh:
+            return json.load(fh)["products"]
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
+# Capitalised words after a maker that name what is being said about it, not a
+# product of it: "Google Security Bulletin", "Apple Releases ...".
+_NOT_PRODUCT_WORDS = frozenset({
+    "update", "updates", "security", "patch", "patches", "release", "releases",
+    "bulletin", "advisory", "advisories", "vulnerability", "vulnerabilities",
+    "cve", "support", "outage"})
+
+
+def _unlisted_products(query: str, catalog: set, found: List[VendorMatch]) -> List[VendorMatch]:
+    """"Did today's (iOS) Google Authenticator update nuke itself?" was answered
+    "Yes, update now" from a miniOrange WordPress plugin, a PrestaShop module
+    and gVisor (live check, 2026-11-30): the catalogue has no Google
+    Authenticator, so its maker's catch-all `google` entry stood in for it, and
+    every advisory with "Google" in its subject counted. A maker (an owner in
+    vendor_kb.json that is not itself a product) followed by a capitalised word
+    the catalogue does not know is that product: `google authenticator`. Its
+    feed rows are then none, and NVD's have to name the whole phrase -- a thin
+    pool, not a false one.
+
+    ponytail: one word ("Google Cloud Storage" -> "google cloud"), and skipped
+    for title-case headlines, where every word is capitalised. Upgrade path is
+    listing the maker's products in vendor_kb.json."""
+    words = re.findall(r"[A-Za-z][\w'-]*", query)[1:]
+    if len(words) >= 3 and sum(w[0].isupper() for w in words) / len(words) >= 0.6:
+        return found
+    kb = _kb_products()
+    makers = {(p or {}).get("owner", "").lower() for p in kb.values()} - set(kb) - {""}
+    out = []
+    for v in found:
+        m = (not v.via_alias and v.name in makers and re.search(
+            rf"(?<![\w.-])(?i:{re.escape(v.matched)})\s+([A-Z][\w-]*)(?![\w-])", query))
+        word = m.group(1).lower() if m else ""
+        if word and word not in catalog and word not in _NOT_PRODUCT_WORDS:
+            name = f"{v.name} {word}"
+            v = replace(v, name=name, matched=name)
+        out.append(v)
+    return out
+
+
+# ponytail: a hand list of platforms an app is "for"; extend as they turn up.
+_PLATFORMS = frozenset({"ios", "ipados", "android", "macos", "windows"})
+
+
+def _drop_platform_qualifiers(query: str, found: List[VendorMatch]) -> List[VendorMatch]:
+    """"(iOS) Google Authenticator" asks about the app, on iOS: as a second
+    product iOS let an Apple KEV entry decide the app's verdict (live check,
+    2026-11-30). A platform written directly before another detected product,
+    bracketed or not, is dropped; "iOS and Firefox" still asks about both.
+
+    The other product has to be one this system knows or one written
+    capitalised: "iPad model" and "macOS read" put a catalogue name that is an
+    ordinary word after the platform, and dropping the platform for it left
+    the iPad question about a product called model (benchmark questions)."""
+    if len(found) < 2:
+        return found
+    known = set(known_products())
+    def qualifies(p: VendorMatch) -> bool:
+        return p.name in _PLATFORMS and any(
+            o is not p and (m := re.search(
+                rf"(?<![\w.-])\(?{re.escape(p.matched)}\)?\s+({re.escape(o.matched)})(?![\w-])",
+                query, re.I))
+            and (o.name in known or m.group(1)[0].isupper())
+            for o in found)
+    return [v for v in found if not qualifies(v)]
 
 
 def _drop_makers(low: str, found: List[VendorMatch]) -> List[VendorMatch]:
@@ -344,11 +421,8 @@ def _drop_makers(low: str, found: List[VendorMatch]) -> List[VendorMatch]:
     WordPress plugin ahead of Edge's own advisories (live, 2026-11-20). A name
     is dropped when it directly precedes a product whose owner on file
     (vendor_kb.json) is that name."""
-    try:
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data",
-                               "vendor_kb.json"), encoding="utf-8") as fh:
-            kb = json.load(fh)["products"]
-    except (OSError, ValueError, KeyError):
+    kb = _kb_products()
+    if not kb:
         return found
     def maker_of(a: VendorMatch) -> bool:
         return any(b is not a and (kb.get(b.name) or {}).get("owner", "").lower() == a.name
