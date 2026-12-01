@@ -393,3 +393,19 @@ def test_cve_question_keeps_its_verdict_with_web_off(empty_lake, monkeypatch):
                         lambda *a, **k: ({"community": [], "releases": [], "cve": [adv]}, []))
     r = app_1.run_pipeline("Does Chrome 131 fix CVE-2024-1234?", show_steps=False, web_fallback=False)
     assert r["decision"] is not None
+
+
+def test_a_question_naming_no_product_gets_no_verdict(empty_lake, monkeypatch):
+    # Sweep 2026-11-21: "Any issues reported by Reddit users this week?" was
+    # "Safe to update" -- decide ran with no vendor over a booking-plugin
+    # release and two Chrome posts: "release note present, no advisory".
+    rel = {"product": "booking", "version": "2.8.5", "date": "2026-11-20", "source": "releases",
+           "title": "booking v2.8.5", "notes": "Users reported issues with sign-in; fixed.",
+           "url": "https://example.org/b"}
+    monkeypatch.setattr(app_1, "terminal_sources",
+                        lambda *a, **k: ({"community": [], "releases": [dict(rel)], "cve": []}, []))
+    q = "Any issues reported by Reddit users this week?"
+    import grounding
+    assert grounding.ground(q).vendors == []          # precondition: no catalog vendor
+    r = app_1.run_pipeline(q, show_steps=False, web_fallback=False)
+    assert r["decision"] is None
