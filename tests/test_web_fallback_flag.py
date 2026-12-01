@@ -55,6 +55,8 @@ def empty_lake(monkeypatch):
                         lambda *a, **k: ({"community": [], "releases": [], "cve": []}, []))
     monkeypatch.setattr(app_1, "rewrite_query", lambda q: Rewrite(q, "rule-based"))
     monkeypatch.setattr(app_1, "get_store", lambda: None)
+    import multiagent_rag_v3 as marag          # an empty catalogue, not a dead one
+    monkeypatch.setattr(marag, "_kev_catalog", lambda bucket: [])
     import nvd
     monkeypatch.setattr(nvd, "fetch", lambda *a, **k: [])
     monkeypatch.setattr(websearch, "trusted", lambda *a, **k: ([], {"backend": True, "n": 0, "used": True, "hosts": []}))

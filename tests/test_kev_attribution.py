@@ -115,6 +115,16 @@ def test_fetch_ignores_function_words(marag):
     assert marag.fetch_cisa_kev("Is it safe to update Node.js?", limit=3) == []
 
 
+def test_a_catalogue_that_cannot_be_read_is_an_outage_not_an_empty_feed(monkeypatch):
+    # The catalogue loaded but its rows broke the matcher: the feed was not
+    # read, so `decide` must hear about it rather than see "no exploited CVE".
+    import multiagent_rag_v3 as m
+    monkeypatch.setattr(m, "_kev_catalog", lambda bucket: ["not a row"])
+    outages = []
+    assert m.fetch_cisa_kev("Is it safe to update Chrome?", outages=outages) == []
+    assert [name for name, _ in outages] == ["CISA KEV"]
+
+
 def test_fetch_returns_the_homonym_and_decide_drops_it(marag):
     rows = marag.fetch_cisa_kev("Is it safe to update Edge?", limit=3)
     assert [r["kev_vendor"] for r in rows] == ["VMware"]

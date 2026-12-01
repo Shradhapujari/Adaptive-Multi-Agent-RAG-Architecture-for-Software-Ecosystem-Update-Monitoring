@@ -148,6 +148,7 @@ def release_row(v: dict) -> dict:
         "version":  v.get("versionNumber", ""),
         "date":     str(v.get("versionReleaseDate", ""))[:8],
         "notes":    str(notes)[:200],
+        "notes_full": str(notes),
         "channel":  v.get("versionReleaseChannel", ""),
         "url":      v.get("versionUrl", ""),
         "security": cls.get("securityType", []),
@@ -681,6 +682,9 @@ def fetch_cisa_kev(query, limit=3, outages=None):
         results.sort(key=lambda x: x[0], reverse=True)
         return [d for _,d in results[:limit]]
     except Exception as e:
+        # Loaded but unreadable is still unread: same reason as above.
+        if outages is not None:
+            outages.append(("CISA KEV", e))
         return []
 
 def fetch_circl_apple(query, limit=3, outages=None):
