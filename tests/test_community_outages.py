@@ -60,3 +60,14 @@ def test_the_console_reads_them_as_an_unread_community_feed():
     app_1 = pytest.importorskip("app_1")
     for feed in ("Vendor Reddit", "Live Reddit", "Reddit CVE"):
         assert app_1._unchecked([{"agent": feed}]) == {"community"}
+
+
+def test_the_vendor_subreddit_gets_longer_than_the_api_takes(monkeypatch):
+    # releasetrain's by-subreddit endpoint at limit=200 took 35-65 s on
+    # 2026-11-30 (ubuntu 35, linux 52, debian 65); at 15 s every Linux
+    # question reported a dead community feed and could not answer safe.
+    import requests
+    seen = {}
+    monkeypatch.setattr(requests, "get", lambda *a, **k: seen.update(k) or _Resp(200))
+    marag.fetch_vendor_reddit("linux", query="update", outages=[])
+    assert seen["params"]["limit"] == 200 and seen["timeout"] >= 80

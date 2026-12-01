@@ -1406,13 +1406,22 @@ def enrich_reddit_docs_with_top_comments(docs: list) -> list:
     return enriched
 
 
+# releasetrain's by-subreddit endpoint is slow at limit=200: 35-65 s for
+# ubuntu/linux/debian (2026-11-30). At 15 s those feeds always timed out, and
+# since a timeout is an outage, Linux questions could never answer `safe`.
+# A smaller page is fast (limit=50: 4-14 s) but covers days, not months, so
+# fewer problem reports reach `hold`. ponytail: one knob; cache the raw page
+# per subreddit if the wait matters.
+VENDOR_REDDIT_TIMEOUT = float(os.environ.get("MARAG_VENDOR_REDDIT_TIMEOUT", "90"))
+
+
 def fetch_vendor_reddit(vendor: str, query: str = "", limit: int = 10, outages=None) -> list:
     """Fetch targeted Reddit posts for a specific vendor subreddit, filtered by query relevance."""
     try:
         r = requests.get(
             "https://releasetrain.io/api/reddit/by-subreddit",
             params={"q": vendor.lower(), "limit": 200},
-            timeout=15
+            timeout=VENDOR_REDDIT_TIMEOUT
         )
         if r.status_code != 200:
             raise RuntimeError(f"HTTP {r.status_code}")
