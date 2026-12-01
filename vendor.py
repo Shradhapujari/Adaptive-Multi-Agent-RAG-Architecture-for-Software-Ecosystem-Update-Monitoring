@@ -999,7 +999,36 @@ def describe_record(row: Dict) -> str:
     if notes and (not _searchable(product) or product.lower() in _FEED_GUESSES
                   or not advisory_names_vendor(row, product)):
         version = ""
+    # The version itself is the same bot's first version-like string: "TLS
+    # 1.2", the IP literal `0127.0.0.1`, "vm2 3.11.6" in a Node.js CVE, "iOS
+    # 26.7.2" in a macOS one. "What is the latest Node.js version?" cited
+    # "CVE-2026-123872 (affects node.js 1.2.0)" (sweep, 2026-11-30). Print it
+    # only where the CVE's own text puts it after the product's name. The
+    # product was checked above, so it stays: the answer's headline reads it
+    # from here ("Recent Linux updates fixed ...").
+    full = str(row.get("notes_full") or notes)
+    if version and full and not _states_version(full, product, version):
+        return f"{head} (affects {product})"
     return f"{head} (affects {product} {version})" if version else head
+
+
+# Words allowed between a product's name and its version in a CVE's text:
+# "Google Chrome prior to 158.0", "Node.js 26.x (since 26.9.0)", "Firefox ESR
+# 115.46", "Mattermost versions 11.7.x <= 11.7.13". ponytail: a capitalised
+# word is not one, so "macOS Sequoia 15.8.2" prints no version (and neither do
+# "Git Sync 1.0.2" and "WordPress Persistent Login <= 3.1.3", which it must
+# not); add codenames here if the bare CVE id reads too thin.
+_VERSION_GAP = (r"(?:prior|to|before|through|since|up|and|including|from|"
+                r"versions?|esr|kernel|<=?|\d+(?:\.\d+)*\.x)")
+
+
+def _states_version(text: str, product: str, version: str) -> bool:
+    """True when `text` names `version` right after `product` (trailing
+    ".0"s ignored: the feed pads "26.9" to "26.9.0")."""
+    base = re.sub(r"(?:\.0)+$", "", version) or version
+    return bool(re.search(
+        rf"(?<![\w.-]){re.escape(product)}(?:[\s(,*]+{_VERSION_GAP})*[\s(,*]+v?"
+        rf"{re.escape(base)}(?![\d])", text, re.I))
 
 
 # Ordinary words the feed's bot files CVEs under that `_searchable` lets through
