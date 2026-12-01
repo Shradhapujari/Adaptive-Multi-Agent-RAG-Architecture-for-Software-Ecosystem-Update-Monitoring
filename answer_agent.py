@@ -797,13 +797,22 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
                 "give — try naming a specific product or version.")
 
     top = next((e for e in evidence if e.kind == "answer"), None)
+    said = (f"The top-voted Reddit answer to this question says "
+            f"\u201c{_clean(top.detail, 300)}\u201d [{top.label}].") if top else ""
+    adv = [e for e in evidence if e.kind == "advisory" and not e.legacy]
+    # The thread's answer still leads, but it is not the whole paragraph while
+    # a current advisory is in play: under "Patch now: 6 advisory document(s)"
+    # the paragraph was one r/firefox joke and not one advisory was listed
+    # (sweep 6, 2026-11-30). Only the advisories follow it -- they are what the
+    # verdict line above counts; the rest of the pool would bury the answer.
     if top:
-        return (f"The top-voted Reddit answer to this question says "
-                f"\u201c{_clean(top.detail, 300)}\u201d [{top.label}].")
+        if not adv:
+            return said
+        return (f"{said} On the security side, {len(adv)} advisory record(s) apply: "
+                + _join([f"\u201c{e.title}\u201d [{e.label}]" for e in adv]) + ".")
 
     rel = [e for e in evidence if e.kind == "release"]
     sec = [e for e in rel if e.security]
-    adv = [e for e in evidence if e.kind == "advisory" and not e.legacy]
     old = [e for e in evidence if e.kind == "advisory" and e.legacy]
     cve = [e for e in evidence if e.kind == "cve"]
     com = [e for e in evidence if e.kind == "community"]
