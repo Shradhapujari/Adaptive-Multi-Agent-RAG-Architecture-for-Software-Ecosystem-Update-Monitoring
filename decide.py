@@ -521,8 +521,9 @@ def decide(pool: Sequence[dict], question: str, vendors: Iterable[str] = (),
     `unchecked` names the evidence classes ("cve", "community") whose feed
     failed this run. A verdict that stands on the *absence* of that class --
     `safe` on both, `update_with_caveat` on community (with reports it could
-    have been `hold`) -- abstains instead: absence of retrieved evidence is
-    not evidence of safety when the source was never read.
+    have been `hold`), `hold` on cve (an advisory would have made it `act`) --
+    abstains instead: absence of retrieved evidence is not evidence of safety
+    when the source was never read.
     """
     unchecked = set(unchecked)
     asked = list(versions) if versions is not None else \
@@ -583,7 +584,13 @@ def decide(pool: Sequence[dict], question: str, vendors: Iterable[str] = (),
                         f"{len(advisories)} advisory document(s) with a CVE id name this "
                         f"product" + (f" on {asked[0]}" if versioned and asked else "")
                         + "; attribution is by text match, so check the citations")
-    if len(reports) >= k_reports and not fix_releases:
+    hold = len(reports) >= k_reports and not fix_releases
+    if hold and "cve" in unchecked:
+        return Decision("insufficient_evidence", [], obligations, "evidence_insufficient",
+                        ["cve"], 0.0,
+                        "the cve source could not be checked this run, so the problem "
+                        "reports cannot rule out an advisory that says to patch now")
+    if hold:
         return Decision("hold", ids(reports), obligations, "obligations_met", ["release"],
                         min(1.0, len(reports) / (2 * k_reports)),
                         f"{len(reports)} community reports of a problem and no newer "

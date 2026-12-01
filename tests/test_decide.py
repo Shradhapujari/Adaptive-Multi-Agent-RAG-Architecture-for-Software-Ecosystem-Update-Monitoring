@@ -350,6 +350,20 @@ def test_an_unread_community_feed_blocks_a_caveat_but_an_unread_cve_feed_does_no
     assert D.decide(pool, Q, V, unchecked={"cve"}).verdict == "update_with_caveat"
 
 
+def test_an_unread_cve_feed_blocks_a_hold():
+    # A hold stands on there being no advisory: one would have made it
+    # patch_urgently, i.e. `act`, the opposite of `hold`. With the advisory
+    # feed down, K reports alone cannot say "don't update" (E3: 4 patch pools
+    # read `hold` under a flagged CVE outage, 2026-11-26).
+    pool = [_d(i, "vendor_reddit", "Ubuntu 24.04 broke my wifi", "regression after upgrade")
+            for i in (1, 2)]
+    assert D.decide(pool, Q, V).verdict == "hold"
+    d = D.decide(pool, Q, V, unchecked={"cve"})
+    assert d.verdict == "insufficient_evidence" and d.probes_wanted == ["cve"]
+    # The reports were read, so a community outage does not undo them.
+    assert D.decide(pool, Q, V, unchecked={"community"}).verdict == "hold"
+
+
 def test_positive_evidence_still_decides_when_a_feed_is_down():
     pool = [_d(1, "nvd", "CVE-2026-1234 Ubuntu", "Ubuntu before 24.04.2 allows RCE")]
     assert D.decide(pool, Q, V, unchecked={"cve", "community"}).verdict == "patch_urgently"
