@@ -338,11 +338,24 @@ def fetch_llm_releases(query, limit=4, min_overlap=1, gate=True, max_terms=4):
         return []
 
 
-def fetch_live_reddit(query, limit=5):
+def _outage(outages, feed, exc) -> list:
+    """Report a feed that was not read, and return the empty result.
+
+    An unread feed is not an empty one: `decide` abstains on a verdict that
+    stands on that feed having nothing (app_1._UNCHECKED_BY_AGENT).
+    """
+    if outages is not None:
+        outages.append((feed, exc))
+    return []
+
+
+def fetch_live_reddit(query, limit=5, outages=None):
     try:
         import requests as req
         r = req.get(REDDIT_API, timeout=15)
-        all_p = r.json().get("data",[]) if r.status_code==200 else []
+        if r.status_code != 200:
+            raise RuntimeError(f"HTTP {r.status_code}")
+        all_p = r.json().get("data",[])
         exp = expand_terms(query)
         scored = []
         for p in all_p:
@@ -361,14 +374,16 @@ def fetch_live_reddit(query, limit=5):
                 }))
         scored.sort(key=lambda x:x[0], reverse=True)
         return [d for _,d in scored[:limit]]
-    except Exception:
-        return []
+    except Exception as e:
+        return _outage(outages, "Live Reddit", e)
 
-def fetch_live_cve(query, limit=3):
+def fetch_live_cve(query, limit=3, outages=None):
     try:
         import requests as req
         r = req.get(CVE_API, params={"q":query,"limit":limit}, timeout=30)
-        posts = r.json().get("data",[]) if r.status_code==200 else []
+        if r.status_code != 200:
+            raise RuntimeError(f"HTTP {r.status_code}")
+        posts = r.json().get("data",[])
         return [{
             "title": p.get("title",""),
             "subreddit": p.get("subreddit",""),
@@ -380,8 +395,8 @@ def fetch_live_cve(query, limit=3):
             "date": p.get("created_utc","")[:10],
             "detail": (p.get("author_description") or "")[:150],
         } for p in posts]
-    except Exception:
-        return []
+    except Exception as e:
+        return _outage(outages, "Reddit CVE", e)
 
 import xml.etree.ElementTree as ET
 
@@ -1395,16 +1410,25 @@ def enrich_reddit_docs_with_top_comments(docs: list) -> list:
     return enriched
 
 
-def fetch_vendor_reddit(vendor: str, query: str = "", limit: int = 10) -> list:
+# releasetrain's by-subreddit endpoint is slow at limit=200: 35-65 s for
+# ubuntu/linux/debian (2026-11-30). At 15 s those feeds always timed out, and
+# since a timeout is an outage, Linux questions could never answer `safe`.
+# A smaller page is fast (limit=50: 4-14 s) but covers days, not months, so
+# fewer problem reports reach `hold`. ponytail: one knob; cache the raw page
+# per subreddit if the wait matters.
+VENDOR_REDDIT_TIMEOUT = float(os.environ.get("MARAG_VENDOR_REDDIT_TIMEOUT", "90"))
+
+
+def fetch_vendor_reddit(vendor: str, query: str = "", limit: int = 10, outages=None) -> list:
     """Fetch targeted Reddit posts for a specific vendor subreddit, filtered by query relevance."""
     try:
         r = requests.get(
             "https://releasetrain.io/api/reddit/by-subreddit",
             params={"q": vendor.lower(), "limit": 200},
-            timeout=15
+            timeout=VENDOR_REDDIT_TIMEOUT
         )
         if r.status_code != 200:
-            return []
+            raise RuntimeError(f"HTTP {r.status_code}")
         data = r.json()
         posts = data.get("data", [])
 
@@ -1453,7 +1477,7 @@ def fetch_vendor_reddit(vendor: str, query: str = "", limit: int = 10) -> list:
         results = enrich_reddit_docs_with_top_comments(results)
         return results
     except Exception as e:
-        return []
+        return _outage(outages, "Vendor Reddit", e)
 
 
 # Subreddits searched for a detected vendor. Module scope so the Streamlit
@@ -1762,6 +1786,7 @@ def gather_sources(rewritten_query: str, original_query: str = "",
     # ── STEP 2: Targeted vendor queries (if vendor found) ──
     vendor_releases = []
     vendor_reddit   = []
+    outages = []   # (feed, exception) from fetchers that report them; list.append is thread-safe
     # Extract date from query if present
     target_date = extract_date_from_query(rewritten_query)
     if target_date:
@@ -1781,9 +1806,9 @@ def gather_sources(rewritten_query: str, original_query: str = "",
                 # below: the subreddit filter is keyed on the vendor, but
                 # the ranking within it is keyed on the query wording, so
                 # both phrasings have to be asked for.
-                red_calls.append(lambda sub=sub: fetch_vendor_reddit(sub, query=rewritten_query, limit=8))
+                red_calls.append(lambda sub=sub: fetch_vendor_reddit(sub, query=rewritten_query, limit=8, outages=outages))
                 if union and original_query and original_query.strip().lower() != rewritten_query.strip().lower():
-                    red_calls.append(lambda sub=sub: fetch_vendor_reddit(sub, query=original_query, limit=8))
+                    red_calls.append(lambda sub=sub: fetch_vendor_reddit(sub, query=original_query, limit=8, outages=outages))
         for r in _gather(rel_calls): vendor_releases += r
         for r in _gather(red_calls): vendor_reddit += r
 
@@ -1800,7 +1825,6 @@ def gather_sources(rewritten_query: str, original_query: str = "",
 
     gen_releases, gen_apple, gen_cisa, gen_circl = [], [], [], []
     gen_cve, gen_llm, gen_reddit, gen_news = [], [], [], []
-    outages = []   # (feed, exception) from fetchers that report them; list.append is thread-safe
 
     # Gate on the question before spending a round trip per search term.
     # Check the original wording too: a rewrite can drop the model name.
@@ -1818,11 +1842,11 @@ def gather_sources(rewritten_query: str, original_query: str = "",
         _calls.append(("apple", lambda q=q: fetch_apple_rss(q, limit=3)))
         _calls.append(("cisa",  lambda q=q: fetch_cisa_kev(q, limit=2, outages=outages)))
         _calls.append(("circl", lambda q=q: fetch_circl_apple(q, limit=2, outages=outages)))
-        _calls.append(("cve",   lambda q=q: fetch_live_cve(q, limit=2)))
+        _calls.append(("cve",   lambda q=q: fetch_live_cve(q, limit=2, outages=outages)))
         if _wants_llm:
             _calls.append(("llm", lambda q=q: fetch_llm_releases(q, limit=3, gate=False)))
         if not vendor_reddit:
-            _calls.append(("reddit", lambda q=q: fetch_live_reddit(q, limit=3)))
+            _calls.append(("reddit", lambda q=q: fetch_live_reddit(q, limit=3, outages=outages)))
         if _news in ("google", "both"):
             _calls.append(("news",  lambda q=q: fetch_google_news(q, limit=2)))
     # The feeds are searched on the product, which both phrasings share, so once

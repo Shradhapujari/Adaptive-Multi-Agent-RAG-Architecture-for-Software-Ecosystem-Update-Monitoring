@@ -684,6 +684,11 @@ _UNCHECKED_BY_AGENT = {
     # in run_pipeline), is an unread feed, not an empty one.
     "NVD": {"cve"}, "NVD (crowded)": {"cve"},
     "Community": {"community"}, "CVE": {"community"},
+    # The shared Reddit fetchers (multiagent_rag_v3) behind terminal_sources.
+    # ponytail: the press feeds still swallow errors -- one flaky site would
+    # block every `safe`; report them if press ever carries the K reports.
+    "Vendor Reddit": {"community"}, "Live Reddit": {"community"},
+    "Reddit CVE": {"community"},
     "Shared sources": {"cve", "community"},
 }
 
