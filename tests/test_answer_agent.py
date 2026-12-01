@@ -977,6 +977,19 @@ def test_community_mood_counts_the_tagged_posts_not_all_of_them():
     assert "negative reaction" not in text
 
 
+def test_the_verdict_reaches_the_guardrail(monkeypatch):
+    # Sweep 6 (2026-11-30): "You should upgrade" shipped under "not enough
+    # evidence" because the check never learned the verdict.
+    _no_env(monkeypatch)
+    advice = ("You should upgrade Django [Release Notes - Django v5.2.1, 2026-08-20].")
+    _patch_client(monkeypatch, _StubClient(advice))
+    unsure = dict(RESULTS, decision={"verdict": "insufficient_evidence"})
+    out = present_answer("Should I upgrade Django?", unsure, model_spec="stub:model")
+    assert out.mode == "rule-based" and "advice_without_verdict" in out.note
+    out = present_answer("Should I upgrade Django?", RESULTS, model_spec="stub:model")
+    assert "advice_without_verdict" not in out.note
+
+
 # Sweep 6 (2026-11-30): "Is it safe to update Firefox?" under "Patch now: 6
 # advisory document(s)" fell back to a paragraph that was only the r/firefox
 # thread's top comment, a joke. The advisories behind the verdict were never
