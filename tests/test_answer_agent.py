@@ -644,10 +644,14 @@ def test_rule_based_answer_is_one_sentence_off_the_top_comment():
                                    collect_evidence(_WITH_TOP))
     assert "reinstall grub2-efi" in text
     assert "[Top comment - r/Fedora, 214 upvotes]" in text
-    # One sentence of prose: the period inside the quoted comment is the
+    # The comment is one sentence: the period inside the quote is the
     # commenter's, not a second sentence, so the trim must leave it alone.
-    assert text.endswith("].")
-    assert answer_agent._one_sentence(text) == text
+    lead = text.split(" On the security side")[0]
+    assert lead.endswith("].")
+    assert answer_agent._one_sentence(text) == lead
+    # _WITH_TOP carries a current advisory, which follows the comment rather
+    # than vanishing behind it (sweep 6, 2026-11-30).
+    assert "[Security Advisory - Linux advisory, 2026-08-28]" in text
 
 
 def test_model_answer_is_trimmed_to_one_sentence(monkeypatch):
@@ -971,3 +975,27 @@ def test_community_mood_counts_the_tagged_posts_not_all_of_them():
     text = deterministic_paragraph("Is it safe to update rust?", ev)
     assert "Community coverage adds 4 post(s) (1 tagged negative by the source feed)" in text
     assert "negative reaction" not in text
+
+
+# Sweep 6 (2026-11-30): "Is it safe to update Firefox?" under "Patch now: 6
+# advisory document(s)" fell back to a paragraph that was only the r/firefox
+# thread's top comment, a joke. The advisories behind the verdict were never
+# listed, and the lead's count had nothing under it.
+_TOP = Evidence(label="Top comment - r/firefox, 12 upvotes", kind="answer",
+                title="Is it safe to update Firefox?",
+                detail="You asked Google and it told you to use Chrome? Who'd have thought.")
+_ADV = Evidence(label="Security Advisory - CVE-2026-135500 (NVD/NIST), 2026-11-24",
+                kind="advisory", title="Integer overflow in WebGPU in Firefox", security=True)
+
+
+def test_a_top_comment_does_not_hide_the_advisories():
+    text = deterministic_paragraph("Is it safe to update Firefox?", [_TOP, _ADV])
+    assert "[Security Advisory - CVE-2026-135500 (NVD/NIST), 2026-11-24]" in text
+    assert text.startswith("The top-voted Reddit answer")
+
+
+def test_a_top_comment_still_answers_when_there_is_no_advisory():
+    rel = Evidence(label="Release Notes - Firefox v161.0, 2026-11-24", kind="release",
+                   title="Firefox v161.0")
+    text = deterministic_paragraph("Is it safe to update Firefox?", [_TOP, rel])
+    assert text.startswith("The top-voted Reddit answer")
