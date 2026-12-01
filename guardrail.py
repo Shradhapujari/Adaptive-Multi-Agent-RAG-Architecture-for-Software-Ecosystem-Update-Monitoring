@@ -41,6 +41,17 @@ _BARE_YESNO = re.compile(r"\W*(?:yes|no|yeah|nope)\W*", re.I)
 _DONT_UPDATE = re.compile(
     r"(?:(?:not|n't)\s+(?:be\s+)?(?:safe|advisable|recommended|wise)\s+to\s+(?:update|upgrade|install|patch)"
     r"|(?:do\s*not|don't|should\s*not|shouldn't|must\s*not|avoid)\s+(?:updat|upgrad|install|patch))", re.I)
+# "You should upgrade" / "it is safe to update" / "go ahead and update":
+# advice to go ahead. A sentence that only asks or doubts it ("whether you
+# should upgrade", "cannot tell if it is safe to update") gives none.
+_GO_UPDATE = re.compile(
+    r"\b(?:you\s+(?:should|can|could|may)\s+(?:safely\s+)?(?:go\s+ahead\s+and\s+)?"
+    r"(?:update|upgrade|install|patch)"
+    r"|(?<!not\s)(?:safe|advisable|recommended|fine)\s+to\s+(?:update|upgrade|install|patch)"
+    r"|go\s+ahead\s+(?:and\s+|with\s+(?:the\s+)?)?(?:update|upgrad|install|patch)"
+    r"|(?:I\s+)?recommend\s+(?:updating|upgrading|installing|patching))", re.I)
+_DOUBT = re.compile(r"\b(?:whether|if|cannot|can't|unclear|not\s+(?:say|state|clear)|"
+                    r"do(?:es)?\s*n[o']t\s+say|not\s+enough)\b", re.I)
 # A release cycle the source marks ended ("Python 3.9: support ended
 # 2025-10-31", live_sources' endoflife.date line) and an answer sentence that
 # calls it supported anyway.
@@ -487,7 +498,7 @@ def _count_violations(text: str, labels: set, kinds: dict, known: dict,
 
 
 def check(answer: str, evidence: Sequence, question: str = "", lead: str = "",
-          latest: str = "") -> Verdict:
+          latest: str = "", verdict: Optional[str] = None) -> Verdict:
     """Check a presented answer against the evidence it was built from.
 
     `question` is the user's own wording, and versions and dates in it are
@@ -502,6 +513,10 @@ def check(answer: str, evidence: Sequence, question: str = "", lead: str = "",
     advisory document(s)..."). Its counts are checked against the answer's
     citations: the model cited 5 of the 7 under it, live Firefox 2026-11-17,
     and nothing caught it because the lead was prefixed after this check.
+
+    `verdict` is the decision gate's verdict. Only "insufficient_evidence" is
+    read: it prints no lead line, so `lead` cannot carry it, and under it an
+    answer that tells the reader to go ahead and update has nothing behind it.
 
     `latest` is the version the Short Answer headlines for a "latest version"
     question. An answer that names versions but not this one contradicts the
@@ -563,6 +578,16 @@ def check(answer: str, evidence: Sequence, question: str = "", lead: str = "",
         bad.append(Violation(
             "verdict_conflict", "the verdict above says to patch now, but the answer "
                                 "says not to update — report the advisories and the fixed version instead"))
+    # "You should upgrade to Arch v2026.01.01." under "not enough evidence"
+    # (sweep 6, 2026-11-30): the cited pages said only that the release
+    # exists, and no lead line sat above the answer for the check above.
+    if verdict == "insufficient_evidence" and any(
+            _GO_UPDATE.search(sent) and not _DOUBT.search(sent)
+            for sent in re.split(r"(?<=[.!?;])\s+|\n+", text)):
+        bad.append(Violation(
+            "advice_without_verdict", "the verdict is that there is not enough evidence, "
+                                      "but the answer tells the reader to update — report "
+                                      "what the sources say and leave the decision open"))
     # "Python 3.9 is still supported" over "Python 3.9: support ended
     # 2025-10-31 (1 year ago)" (live sweep, 2026-11-25): every version and the
     # citation were real, so nothing else here caught it.

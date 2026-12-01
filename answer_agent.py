@@ -1080,7 +1080,8 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
                     # so its count has to match what the text cites.
                     verdict = guardrail.check(
                         text, evidence, query, lead=verdict_lead(results.get("decision")),
-                        latest=str((results.get("headline") or {}).get("version") or ""))
+                        latest=str((results.get("headline") or {}).get("version") or ""),
+                        verdict=(results.get("decision") or {}).get("verdict"))
                     if verdict.ok:
                         return PresentedAnswer(text, "llm", client.spec,
                                                evidence=evidence)
