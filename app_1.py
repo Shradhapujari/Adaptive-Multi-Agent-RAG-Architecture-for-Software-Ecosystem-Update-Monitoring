@@ -1167,7 +1167,11 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
                 if not any(r.get("kev_vendor") and not _is_stale_kev(r)
                            and decide.kev_owns(r, [v.name])
                            for r in results["cve"] + shared["cve"]):
-                    shared["cve"] = shared["cve"] + _marag.fetch_cisa_kev(kw(v), limit=5)
+                    kev_outages = []
+                    shared["cve"] = shared["cve"] + _marag.fetch_cisa_kev(
+                        kw(v), limit=5, outages=kev_outages)
+                    for feed, e in kev_outages:
+                        _record_fetch_error(feed, e)
             # Edge's records never name a component, but it is built on
             # Chromium: Chrome's WebRTC CVEs are the engine's. Fetched here,
             # added after scoping (which would drop them as not naming

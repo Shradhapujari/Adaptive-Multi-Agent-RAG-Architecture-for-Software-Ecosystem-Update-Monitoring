@@ -682,6 +682,9 @@ def fetch_cisa_kev(query, limit=3, outages=None):
         results.sort(key=lambda x: x[0], reverse=True)
         return [d for _,d in results[:limit]]
     except Exception as e:
+        # Loaded but unreadable is still unread: same reason as above.
+        if outages is not None:
+            outages.append(("CISA KEV", e))
         return []
 
 def fetch_circl_apple(query, limit=3, outages=None):
