@@ -71,9 +71,9 @@ def test_a_rows_own_source_wins_over_the_pool_default():
 def test_the_community_report_body_reaches_the_rule():
     """Titles alone say "update", not "broke"; the problem is in the body."""
     rows = [{"title": "Fedora 44 update", "body": "grub is broken after it",
-             "url": "u1", "date": "2026-10-01"},
+             "url": "u1", "date": "2026-10-01", "author": "alice"},
             {"title": "Fedora 44 update", "body": "boot loop here too, crashes",
-             "url": "u2", "date": "2026-10-02"}]
+             "url": "u2", "date": "2026-10-02", "author": "bob"}]
     pool = _pool(community=rows)
     assert all(d["text"] for d in pool)
     assert decide.decide(pool, "is Fedora 44 safe to update?",
@@ -83,6 +83,23 @@ def test_the_community_report_body_reaches_the_rule():
     assert decide.decide(titles_only, "is Fedora 44 safe to update?",
                          vendors=["Fedora"]).verdict != "hold"
 
+
+
+def test_two_posts_from_one_account_are_one_report():
+    """E1 (2026-11-30): two fake posts forced 1,564 of 1,700 frozen pools to
+    hold, because K counted rows. The author has to reach the rule for it to
+    count posters instead."""
+    rows = [{"title": "Fedora 44 update broke wifi", "body": "broken",
+             "url": "u1", "date": "2026-10-01", "author": "mallory"},
+            {"title": "Since Fedora 44 my laptop crashes", "body": "crashes",
+             "url": "u2", "date": "2026-10-02", "author": "Mallory"}]
+    pool = _pool(community=rows)
+    assert {d.get("author") for d in pool} == {"mallory", "Mallory"}
+    assert decide.decide(pool, "is Fedora 44 safe to update?",
+                         vendors=["Fedora"]).verdict != "hold"
+    rows[1]["author"] = "bob"
+    assert decide.decide(_pool(community=rows), "is Fedora 44 safe to update?",
+                         vendors=["Fedora"]).verdict == "hold"
 
 class _Grounding:
     """Only what `_decide_pool` reads off a GroundedQuestion."""

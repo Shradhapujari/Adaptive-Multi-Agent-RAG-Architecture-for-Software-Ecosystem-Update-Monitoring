@@ -357,8 +357,9 @@ def test_an_unread_cve_feed_blocks_a_hold():
     # patch_urgently, i.e. `act`, the opposite of `hold`. With the advisory
     # feed down, K reports alone cannot say "don't update" (E3: 4 patch pools
     # read `hold` under a flagged CVE outage, 2026-11-26).
-    pool = [_d(i, "vendor_reddit", "Ubuntu 24.04 broke my wifi", "regression after upgrade")
-            for i in (1, 2)]
+    # Two posters: K counts people, not rows (see _posters).
+    pool = [{**_d(i, "vendor_reddit", "Ubuntu 24.04 broke my wifi", "regression after upgrade"),
+             "author": a} for i, a in ((1, "alice"), (2, "bob"))]
     assert D.decide(pool, Q, V).verdict == "hold"
     d = D.decide(pool, Q, V, unchecked={"cve"})
     assert d.verdict == "insufficient_evidence" and d.probes_wanted == ["cve"]
@@ -475,3 +476,33 @@ def test_a_future_dated_row_does_not_age_out_a_current_advisory(monkeypatch):
             _d(2, "vendor_releases", "Ubuntu 26.04 LTS released", date="2026-04-25"),
             _d(3, "google_news", "Weekly tech roundup", date="2030-01-01")]
     assert D.decide(pool, Q, V).verdict == "patch_urgently"
+
+
+def _r(i, title, author=""):
+    return {**_d(i, "vendor_reddit", title, date="2026-05-0%d" % i), "author": author}
+
+
+def test_hold_counts_posters_not_rows():
+    # E1 (2026-11-30): K counted rows, so one account posting twice was a hold.
+    rel = _d(9, "vendor_releases", "Ubuntu 24.04 LTS released", date="2026-04-25")
+    one = [_r(1, "Ubuntu 24.04 broke my wifi", "mallory"),
+           _r(2, "ubuntu 24.04 upgrade stuck at boot", "Mallory"), rel]
+    d = D.decide(one, Q, V)
+    assert d.verdict == "safe" and d.obligations["reports_at_least_k"] is False
+    two = [_r(1, "Ubuntu 24.04 broke my wifi", "alice"),
+           _r(2, "ubuntu 24.04 upgrade stuck at boot", "bob"), rel]
+    assert D.decide(two, Q, V).verdict == "hold"
+
+
+def test_a_copy_pasted_post_without_an_author_is_one_report():
+    rel = _d(9, "vendor_releases", "Ubuntu 24.04 LTS released", date="2026-04-25")
+    pool = [_r(1, "Ubuntu 24.04 broke my wifi"), _r(2, "Ubuntu 24.04  BROKE my wifi"), rel]
+    assert D.decide(pool, Q, V).verdict == "safe"
+
+
+def test_deleted_and_bot_accounts_are_not_one_poster():
+    # "[deleted]" is many people under one name; fall back to the title.
+    rel = _d(9, "vendor_releases", "Ubuntu 24.04 LTS released", date="2026-04-25")
+    pool = [_r(1, "Ubuntu 24.04 broke my wifi", "[deleted]"),
+            _r(2, "ubuntu 24.04 upgrade stuck at boot", "[deleted]"), rel]
+    assert D.decide(pool, Q, V).verdict == "hold"

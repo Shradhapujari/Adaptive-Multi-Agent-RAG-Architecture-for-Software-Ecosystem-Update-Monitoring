@@ -367,6 +367,7 @@ def fetch_live_reddit(query, limit=5, outages=None):
                     "subreddit": p.get("subreddit",""),
                     "sentiment": "Positive" if p.get("metadata",{}).get("predicted",{}).get("positiveScore",0) > 0.5 else "Neutral",
                     "score": p.get("score",0),
+                    "author": p.get("author",""),
                     "divergence": 0.0,
                     "source": "reddit_live",
                     "url": p.get("url",""),
@@ -775,6 +776,7 @@ def fetch_reddit_subreddit(query, subreddits=None, limit=5):
                             "sentiment": "Negative" if any(w in d.get("title","").lower()
                                          for w in ["broken","fix","issue","bug","error","fail"]) else "Positive",
                             "score":     d.get("score",0),
+                            "author":    d.get("author",""),
                             "divergence": 0.0,
                             "source":    "reddit_search",
                             "url":       f"https://reddit.com{d.get('permalink','')}",
@@ -1462,6 +1464,8 @@ def fetch_vendor_reddit(vendor: str, query: str = "", limit: int = 10, outages=N
                 "sentiment": "Negative" if any(w in title.lower()
                              for w in ["broken","fix","bug","error","fail","crash","issue","unstable"]) else "Positive",
                 "score":     p.get("score", 0),
+                # decide() counts K reports by poster, not by row.
+                "author":    p.get("author", ""),
                 "divergence": 0.0,
                 "source":    "vendor_reddit",
                 "url":       p.get("url", ""),
