@@ -56,6 +56,20 @@ _DOUBT = re.compile(r"\b(?:whether|if|cannot|can't|unclear|not\s+(?:say|state|cl
 # 2025-10-31", live_sources' endoflife.date line) and an answer sentence that
 # calls it supported anyway.
 _ENDED_CYCLE = re.compile(r"(?<![\w.])(\d+(?:\.\d+)*):\s+support ended\b", re.I)
+# live_sources' status-page line ("Stack Overflow status: All Systems
+# Operational.") and an answer sentence that calls the service down anyway.
+_ALL_UP = re.compile(r"\bstatus:\s+all systems operational\b", re.I)
+_DOWN = re.compile(r"\b(?:(?:is|was|are|were)\s+(?:currently\s+|still\s+)?down|outages?|disruptions?)\b", re.I)
+_NOT_DOWN = re.compile(r"\b(?:not|no|n't|never)\b", re.I)
+
+
+def _calls_up_down(text: str, haystack: str) -> bool:
+    """True if the status page says all is operational and a sentence says down."""
+    return bool(_ALL_UP.search(haystack)) and any(
+        _DOWN.search(s) and not _NOT_DOWN.search(s)
+        for s in re.split(r"(?<=[.!?;])\s+", text))
+
+
 _SUPPORTED = re.compile(r"\b(?:is|are|remains?|still)\s+(?:still\s+)?(?:being\s+)?supported\b", re.I)
 _UNSUPPORTED = re.compile(r"\b(?:not|no\s+longer|n't|never|ended|unsupported|end[- ]of[- ]life|eol)\b", re.I)
 
@@ -595,6 +609,12 @@ def check(answer: str, evidence: Sequence, question: str = "", lead: str = "",
         bad.append(Violation(
             "eol_conflict", f"the source says support for {cycle} has ended, but the "
                             f"answer calls it supported — give the end-of-life date instead"))
+    # "Stack Overflow was down as of 2026-03-11" over "All Systems Operational"
+    # (demo sweep 6, 2026-11-30): the citation and date were real.
+    if _calls_up_down(text, haystack):
+        bad.append(Violation(
+            "status_conflict", "the status page says all systems are operational, but "
+                               "the answer calls the service down — say it is up"))
     # Declining excuses the *citation* requirement and nothing else: an answer
     # that says it cannot determine one thing and then states a version, a date
     # or a label anyway is asserting, and the assertion is what gets checked.
