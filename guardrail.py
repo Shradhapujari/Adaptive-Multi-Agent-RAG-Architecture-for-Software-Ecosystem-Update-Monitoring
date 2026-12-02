@@ -56,6 +56,27 @@ _DOUBT = re.compile(r"\b(?:whether|if|cannot|can't|unclear|not\s+(?:say|state|cl
 # 2025-10-31", live_sources' endoflife.date line) and an answer sentence that
 # calls it supported anyway.
 _ENDED_CYCLE = re.compile(r"(?<![\w.])(\d+(?:\.\d+)*):\s+support ended\b", re.I)
+# "did not nuke itself, but it crashes on iOS 27" (demo sweep 6): the
+# question's own word denied, then the failure it asked about reported.
+_DENIED = re.compile(r"\b(?:did|does|do|has|have|is|was)\s*(?:not|n't)\s+(\w+)", re.I)
+_FAILURE = re.compile(r"\b(?:crash\w*|bugs?|prevent\w*|broke\w*|break\w*|fail\w*|brick\w*|freez\w*|"
+                      r"wip\w*|lock\w*\s+(?:\w+\s+)?out)\b", re.I)
+
+
+def _denied_failure(text: str, question: str, haystack: str) -> List[str]:
+    """Question words the answer denies, unsourced, and then reports a failure after."""
+    out = []
+    # A thread titled with the question repeats it; it asserts nothing.
+    if question.strip():
+        haystack = re.sub(re.escape(question.strip()), " ", haystack, flags=re.I)
+    for m in _DENIED.finditer(text):
+        w = re.escape(m.group(1))   # sources may inflect it: crash -> crashes
+        if (re.search(rf"\b{w}\b", question, re.I) and not re.search(rf"\b{w}", haystack, re.I)
+                and _FAILURE.search(text[m.end():])):
+            out.append(m.group(1))
+    return out
+
+
 # live_sources' status-page line ("Stack Overflow status: All Systems
 # Operational.") and an answer sentence that calls the service down anyway.
 _ALL_UP = re.compile(r"\bstatus:\s+all systems operational\b", re.I)
@@ -609,6 +630,11 @@ def check(answer: str, evidence: Sequence, question: str = "", lead: str = "",
         bad.append(Violation(
             "eol_conflict", f"the source says support for {cycle} has ended, but the "
                             f"answer calls it supported — give the end-of-life date instead"))
+    for word in _denied_failure(text, question, haystack):
+        bad.append(Violation(
+            "denied_failure", f"the answer says it did not \u201c{word}\u201d, a word from the "
+                              f"question that no source uses, then reports the failure the "
+                              f"question asked about — answer yes and say what broke"))
     # "Stack Overflow was down as of 2026-03-11" over "All Systems Operational"
     # (demo sweep 6, 2026-11-30): the citation and date were real.
     if _calls_up_down(text, haystack):
