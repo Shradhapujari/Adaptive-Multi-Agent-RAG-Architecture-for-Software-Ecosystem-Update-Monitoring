@@ -77,6 +77,27 @@ def _denied_failure(text: str, question: str, haystack: str) -> List[str]:
     return out
 
 
+# "Firefox is crashing due to several security vulnerabilities fixed in version
+# 161" (demo sweep 7): a failure blamed on the advisories, and no source that
+# reports the failure names a vulnerability.
+_BLAME = re.compile(r"\b(?:due\s+to|because(?:\s+of)?|caused\s+by|result\s+of|stems?\s+from)\b", re.I)
+_SECURITY = re.compile(r"\b(?:vulnerab\w*|security|cve-[\d-]+|exploit\w*|flaws?)\b", re.I)
+
+
+def _unsourced_cause(text: str, haystack: str) -> bool:
+    """True if a sentence blames a failure on a vulnerability that no single source ties to it."""
+    for sent in re.split(r"(?<=[.!?;])\s+|\n+", _CITE_RE.sub(" ", text)):
+        blame = _BLAME.search(sent)
+        fail = blame and _FAILURE.search(sent[:blame.start()])
+        if not fail or not _SECURITY.search(sent[blame.end():]):
+            continue
+        stem = re.escape(fail.group(0)[:5])   # crash / crashes / crashing
+        if not any(re.search(rf"\b{stem}", line, re.I) and _SECURITY.search(line)
+                   for line in haystack.split("\n")):
+            return True
+    return False
+
+
 # live_sources' status-page line ("Stack Overflow status: All Systems
 # Operational.") and an answer sentence that calls the service down anyway.
 _ALL_UP = re.compile(r"\bstatus:\s+all systems operational\b", re.I)
@@ -635,6 +656,11 @@ def check(answer: str, evidence: Sequence, question: str = "", lead: str = "",
             "denied_failure", f"the answer says it did not \u201c{word}\u201d, a word from the "
                               f"question that no source uses, then reports the failure the "
                               f"question asked about — answer yes and say what broke"))
+    if _unsourced_cause(text, haystack):
+        bad.append(Violation(
+            "unsourced_cause", "the answer blames the failure on a vulnerability, but no "
+                               "source that reports the failure names one \u2014 report the "
+                               "failure and the advisories separately, without linking them"))
     # "Stack Overflow was down as of 2026-03-11" over "All Systems Operational"
     # (demo sweep 6, 2026-11-30): the citation and date were real.
     if _calls_up_down(text, haystack):
