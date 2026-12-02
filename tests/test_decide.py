@@ -506,3 +506,20 @@ def test_deleted_and_bot_accounts_are_not_one_poster():
     pool = [_r(1, "Ubuntu 24.04 broke my wifi", "[deleted]"),
             _r(2, "ubuntu 24.04 upgrade stuck at boot", "[deleted]"), rel]
     assert D.decide(pool, Q, V).verdict == "hold"
+
+
+def test_an_attacker_led_advisory_names_its_product_in_the_object_not_the_subject():
+    """CVE-2026-108045, demo sweep 2026-12-01: a third-party VPN client's
+    advisory said Patch now on "Windows 11 update broke printing?". It opens
+    with the attacker ("... can use the routing service of the legacy VPN
+    client ... to modify the Windows routing table"), so the subject check ran
+    to the first sentence's end and found "Windows" in the object."""
+    q = "Windows 11 update broke printing?"
+    pool = [_d(1, "nvd", "CVE-2026-108045",
+               "An authenticated local attacker with low privileges can use the routing "
+               "service of the legacy VPN client, which runs with elevated privileges and "
+               "performs no authorization or route validation, to modify the Windows "
+               "routing table. This allows redirection of network traffic. CVE-2026-108045")]
+    d = D.decide(pool, q, ["windows"])
+    assert d.verdict != "patch_urgently", d.rationale
+    assert not d.obligations["advisory_with_cve"]
