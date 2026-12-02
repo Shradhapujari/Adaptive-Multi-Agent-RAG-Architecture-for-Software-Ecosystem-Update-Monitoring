@@ -241,7 +241,7 @@ def _down_now(query: str):
         text += (f" Incident: {i.get('name', '')} - {i.get('status', '')}"
                  f" (updated {str(i.get('updated_at', ''))[:16]}).")
     short = host.removeprefix("www.")
-    date = str((data.get("page") or {}).get("updated_at") or "")[:10]
+    date = _dt.date.today().isoformat()   # read now; page.updated_at is a settings edit
     d = _doc({"title": f"{name} status", "body": text, "url": f"https://{host}"},
              f"Status page - {short}", date, short)
     docs = [d] if d else []

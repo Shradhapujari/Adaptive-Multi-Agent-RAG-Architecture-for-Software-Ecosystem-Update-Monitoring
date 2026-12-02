@@ -583,3 +583,13 @@ def test_about_subject_keeps_only_docs_naming_the_service():
             {"title": "Zorblaxio status", "text": "All good"}]
     assert L.about_subject("Is Zorblaxio down?", docs) == docs[1:]
     assert L.about_subject("What was the Microsoft outage about?", docs) == docs
+
+
+def test_status_page_is_dated_when_read_not_when_last_edited(monkeypatch):
+    # page.updated_at is when the page's settings last changed (stackstatus.net:
+    # 2026-03-11). Dating the reading with it read as "was down as of 2026-03-11"
+    # on an All Systems Operational page (sweep 6, 2026-11-30).
+    _json_by_url(monkeypatch, {"stackstatus.net": ({"status": {"description": "All Systems Operational"},
+        "incidents": [], "page": {"updated_at": "2026-03-11T07:34:53-07:00"}}, None)})
+    docs, _ = L.fetch("down_now", "Is Stack Overflow down?")
+    assert docs[0]["date"] == L._dt.date.today().isoformat()
