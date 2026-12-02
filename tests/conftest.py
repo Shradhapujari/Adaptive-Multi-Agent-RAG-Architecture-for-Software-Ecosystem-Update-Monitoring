@@ -28,6 +28,7 @@ hook, not a wider fixture.
 from __future__ import annotations
 
 import socket
+import sys
 
 import pytest
 
@@ -77,3 +78,12 @@ def no_network(request, monkeypatch):
 def network():
     """Opt out of `no_network` for one test. Justify it where you use it."""
     return True
+
+
+@pytest.fixture(autouse=True)
+def fresh_live_reddit_page():
+    """The live Reddit page is cached per 15 minutes in-process; one test's
+    stubbed page must not answer the next test's fetch."""
+    marag = sys.modules.get("multiagent_rag_v3")
+    if marag is not None and hasattr(marag, "_live_reddit_page"):
+        marag._live_reddit_page.cache_clear()

@@ -351,11 +351,7 @@ def _outage(outages, feed, exc) -> list:
 
 def fetch_live_reddit(query, limit=5, outages=None):
     try:
-        import requests as req
-        r = req.get(REDDIT_API, timeout=15)
-        if r.status_code != 200:
-            raise RuntimeError(f"HTTP {r.status_code}")
-        all_p = r.json().get("data",[])
+        all_p = _live_reddit_page(int(time.time() // _LIVE_REDDIT_TTL_S))
         exp = expand_terms(query)
         scored = []
         for p in all_p:
@@ -639,6 +635,23 @@ def _kev_catalog(bucket: int) -> tuple:
     r = req.get(CISA_KEV, timeout=15)
     r.raise_for_status()
     return tuple(r.json().get("vulnerabilities", []))
+
+
+# releasetrain's positive-Reddit page is the same for every question and slow:
+# 18-24 s on every call (2026-12-01, 1.4 MB, 500 posts). At 15 s it timed out
+# on 7 of 48 demo questions (sweep 6), and each question fetched it again.
+_LIVE_REDDIT_TTL_S = 900
+LIVE_REDDIT_TIMEOUT = float(os.environ.get("MARAG_LIVE_REDDIT_TIMEOUT", "60"))
+
+
+@functools.lru_cache(maxsize=1)
+def _live_reddit_page(bucket: int) -> tuple:
+    """The live Reddit page, fetched at most once per `bucket` (15 minutes).
+    A failed fetch raises and is not cached, so the next call retries."""
+    r = requests.get(REDDIT_API, timeout=LIVE_REDDIT_TIMEOUT)
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}")
+    return tuple(r.json().get("data", []))
 
 
 def _kev_words(text: str) -> set:
