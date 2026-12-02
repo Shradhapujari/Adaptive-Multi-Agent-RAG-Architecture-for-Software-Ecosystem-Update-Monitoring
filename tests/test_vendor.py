@@ -248,7 +248,9 @@ def test_advisory_is_named_by_its_cve_not_its_version_string():
     assert describe_record(ADVISORY) == "CVE-2026-80688"
     other = {**ADVISORY, "notes": "Use after free in the Linux kernel before 7.2.1 allows a crash."}
     assert describe_record({**other, "version": "7.2.0"}) == "CVE-2026-80688 (affects Linux 7.2.0)"
-    assert describe_record({**other, "version": "153.0.8010.52"}).endswith("(affects Linux 153.0.8010.52)")
+    # A version the CVE's text never states is the feed's guess, not printed;
+    # the product, which the text does name, still is.
+    assert describe_record({**other, "version": "153.0.8010.52"}) == "CVE-2026-80688 (affects Linux)"
 
 
 def test_kernel_cve_prints_no_version():
@@ -290,10 +292,57 @@ def test_product_named_by_the_cve_is_still_printed():
            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-19531",
            "notes": "Mattermost versions 11.7.x <= 11.7.13, 11.10.x <= 11.10.3, 11.11.x <= 11.11.3 fail to verify the request."}
     assert describe_record(row) == "CVE-2026-19531 (affects mattermost 11.7.0)"
-    row = {"product": "nginx", "version": "1.3.0", "isCve": True,
-           "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-132779",
-           "notes": "When NGINX Plus or NGINX Open Source is configured to use TLS 1.3 early data, a crash can occur."}
-    assert describe_record(row) == "CVE-2026-132779 (affects nginx 1.3.0)"
+
+
+def _cve(product, version, cve, notes):
+    return {"product": product, "version": version, "isCve": True, "notes": notes[:200],
+            "notes_full": notes, "url": f"https://nvd.nist.gov/vuln/detail/{cve}"}
+
+
+def test_version_the_cve_does_not_state_for_the_product_is_not_printed():
+    # Sweep 2026-11-30: "What is the latest Node.js version?" cited
+    # "CVE-2026-123872 (affects node.js 1.2.0)". The feed takes the first
+    # version-like string in the CVE text: "TLS 1.2", an IP literal, another
+    # package's version. Text as in the feed (/api/v/, 2026-12-01).
+    junk = [
+        ("node.js", "1.2.0", "CVE-2026-123872",
+         "A client certificate authentication bypass in Node.js TLS lets a client change the servername during TLS 1.2 renegotiation to reach endpoints it was not authorized for. This vulnerability affects Node.js 26.x, 24.x, and 22.x."),
+        ("node.js", "0127.0.0", "CVE-2026-106069",
+         "A flaw in Node.js TLS hostname verification can cause a server certificate to be validated against a different IP address than the one the client connected to, when the host is a non-canonical IPv4 literal with a leading zero, such as `0127.0.0.1`."),
+        ("node.js", "0.0.1", "CVE-2026-105483",
+         "A flaw in Node.js TLS hostname verification allows a certificate without a matching IP address SAN to authenticate a connection to an IPv4 address."),
+        ("node.js", "3.11.6", "CVE-2026-92937",
+         "vm2 3.11.6 is vulnerable to a sandbox escape leading to remote code execution in the host Node.js process."),
+        ("nginx", "1.3.0", "CVE-2026-132779",
+         "When NGINX Plus or NGINX Open Source is configured to use TLS 1.3 early data, a crash can occur."),
+        ("macos", "26.7.2", "CVE-2026-120001",
+         "The issue was addressed with improved input validation. This issue is fixed in iOS 26.7.2 and iPadOS 26.7.2."),
+        ("wordpress", "1.4.0", "CVE-2026-120002",
+         "The To Do List Member WordPress plugin from 1.4 to 1.6 does not sanitise a parameter."),
+        ("git", "1.0.2", "CVE-2026-120003", "Grav Git Sync 1.0.2 leaks the repository password."),
+    ]
+    for product, version, cve, notes in junk:
+        # Which product the label may name is advisory_names_vendor's call;
+        # this test pins only that the feed's version is never printed.
+        assert describe_record(_cve(product, version, cve, notes)) in (
+            cve, f"{cve} (affects {product})"), (product, version)
+
+
+def test_version_the_cve_states_for_the_product_is_printed():
+    ok = [
+        ("node.js", "26.9.0", "CVE-2026-123874",
+         "A use-after-free in Node.js HTTP/2 lets an unauthenticated client corrupt server memory, over both TLS and cleartext, when the server serves files with respondWithFile() or respondWithFD(). This vulnerability affects Node.js 26.x (since 26.9.0) and 24.x (since 24.22.0)."),
+        ("chrome", "158.0.8127", "CVE-2026-120004",
+         "Use after free in DeviceBoundSessionCredentials in Google Chrome prior to 158.0.8127.36 allowed a remote attacker to execute code."),
+        ("firefox", "115.46.0", "CVE-2026-120005",
+         "This vulnerability was fixed in Firefox 161, Firefox ESR 115.46, and Thunderbird 161."),
+        ("wordpress", "7.1.0", "CVE-2026-120006",
+         "Stored XSS. This issue affects WordPress versions 7.1 before 7.1.2."),
+        ("mattermost", "11.7.0", "CVE-2026-19531",
+         "Mattermost versions 11.7.x <= 11.7.13, 11.10.x <= 11.10.3 fail to verify the request."),
+    ]
+    for product, version, cve, notes in ok:
+        assert describe_record(_cve(product, version, cve, notes)) == f"{cve} (affects {product} {version})"
 
 
 def test_release_is_named_by_its_version():
