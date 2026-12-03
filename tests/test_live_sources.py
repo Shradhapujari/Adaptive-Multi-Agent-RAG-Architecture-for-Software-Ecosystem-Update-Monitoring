@@ -96,6 +96,11 @@ def test_precedence_down_now_over_compare():
     ("Is requests 2.31.0 safe? (pip)", ("requests", "PyPI", "2.31.0")),
     ("npm install left-pad 1.3.0 safe?", ("left-pad", "npm", "1.3.0")),
     ("Is it safe?", None),
+    # A version just before the cue was read as the package's name, so the
+    # lookup failed with "4.17.20 not found on npm" (2026-12-02).
+    ("Is lodash 4.17.20 npm safe?", ("lodash", "npm", "4.17.20")),
+    ("Is the lodash v4.17.20 package safe?", ("lodash", None, "4.17.20")),
+    ("Is requests 2.31.0 pip safe?", ("requests", "PyPI", "2.31.0")),
 ])
 def test_package_ref(q, want):
     assert L.package_ref(q) == want
