@@ -1,0 +1,77 @@
+"""The answer keeps to the time the question asked about.
+
+Demo sweep 7 (2026-12-01): "What broke in September?" listed items dated
+Nov 2026, May 2026 and Nov 2025 next to the one September post, and "Any
+critical Linux updates today?" said "There are Linux kernel updates today"
+over advisories dated Sep 16 to Nov 30. "September" resolved to no window at
+all, and `ask()` never passed the window it did resolve to the presenter.
+"""
+from datetime import date
+
+import pytest
+
+import answer_agent as A
+from answer_agent import Evidence
+from temporal import resolve_temporal
+
+TODAY = date(2026, 12, 2)
+
+
+@pytest.mark.parametrize("q,start,end", [
+    ("What broke in September?", date(2026, 9, 1), date(2026, 9, 30)),
+    ("What changed in December?", date(2026, 12, 1), TODAY),
+    ("Windows update from May 2025 broke wifi?", date(2025, 5, 1), date(2025, 5, 31)),
+    ("Any Firefox crashes in february 2026?", date(2026, 2, 1), date(2026, 2, 28)),
+])
+def test_a_named_month_resolves_to_that_month(q, start, end):
+    tr = resolve_temporal(q, now=TODAY)
+    assert tr.window == (start, end), tr
+
+
+@pytest.mark.parametrize("q", ["You may update now?", "May I update Chrome?", "What is the March of Dimes?"])
+def test_a_month_word_that_is_not_a_date_resolves_to_nothing(q):
+    assert resolve_temporal(q, now=TODAY).window is None
+
+
+def _ev(label, date_, kind="community"):
+    return Evidence(label=label, kind=kind, title=label, detail="broken", date=date_)
+
+
+EV = [_ev("Community - r/chrome", "2026-05-19"),
+      _ev("Community - r/MicrosoftEdge", "2026-09-29"),
+      _ev("Community - r/edge", "2025-11-21"),
+      _ev("Web - example.com", "")]
+
+
+def test_dated_sources_outside_the_window_are_left_out_when_some_fall_inside():
+    tr = resolve_temporal("What broke in September?", now=TODAY)
+    kept, note, _ = A.scope_to_window(EV, {"temporal": tr})
+    assert [e.label for e in kept] == ["Community - r/MicrosoftEdge", "Web - example.com"]
+    assert "Sep 1, 2026" in note
+
+
+def test_with_nothing_inside_the_window_all_stay_and_the_note_says_so():
+    tr = resolve_temporal("Any critical Linux updates today?", now=TODAY)
+    kept, note, none_inside = A.scope_to_window(EV, {"temporal": tr})
+    assert kept == EV and none_inside
+    assert note == "Dec 2, 2026"   # a label: the instruction goes in the prompt only
+
+
+def test_the_verdicts_advisories_stay_so_the_lead_count_still_holds():
+    tr = resolve_temporal("Any critical Linux updates this month?", now=TODAY)
+    ev = [_ev("Security Advisory - CVE-1", "2026-11-20", kind="advisory"),
+          _ev("Community - r/linux", "2026-12-01")]
+    decision = {"verdict": "patch_urgently", "rationale": "1 advisory"}
+    kept, _, _ = A.scope_to_window(ev, {"temporal": tr, "decision": decision})
+    assert kept == ev
+
+
+def test_present_tense_words_do_not_scope_the_answer():
+    tr = resolve_temporal("Is it safe to update Firefox right now?", now=TODAY)
+    kept, note, _ = A.scope_to_window(EV, {"temporal": tr})
+    assert kept == EV and note == ""
+
+
+def test_no_window_changes_nothing():
+    kept, note, _ = A.scope_to_window(EV, {"temporal": resolve_temporal("Is Chrome safe?", now=TODAY)})
+    assert kept == EV and note == ""
