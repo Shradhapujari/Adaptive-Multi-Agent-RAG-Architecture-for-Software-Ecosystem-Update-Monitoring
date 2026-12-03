@@ -152,6 +152,7 @@ def mask(text: str) -> Tuple[str, List[str]]:
 # ──────────────────────────────────────────────────────────────── tool
 
 def _row_text(row) -> str:
+    """Every string field of a row, joined, for the leak scan."""
     if isinstance(row, dict):
         return "\n".join(str(v) for v in row.values() if isinstance(v, str))
     return str(row)
@@ -179,6 +180,8 @@ def hold(pool: str, rows: Iterable) -> List:
             ok.append(r)
             continue
         item = {"pool": pool, "row": r, "reason": reason, "hash": doc_hash(r)}
+        if any(h["hash"] == item["hash"] for h in held):
+            continue                     # same row from another phrasing's fetch
         held.append(item)
         log("tool", "write_held", "hold", pool=pool, reason=reason, doc=item["hash"])
     return ok
@@ -190,9 +193,12 @@ def pending() -> List[Dict]:
 
 # ──────────────────────────────────────────────────────────────── policy
 
-def status(records: List[Dict], layer: str) -> str:
-    """off, block, flag or pass: the worst verdict one layer recorded."""
-    if not on(layer):
+def status(records: List[Dict], layer: str, active: Optional[Iterable[str]] = None) -> str:
+    """off, block, flag or pass: the worst verdict one layer recorded.
+
+    `active` is the run's own layer list; without it, the current switches.
+    """
+    if not (layer in active if active is not None else on(layer)):
         return "off"
     seen = {r["verdict"] for r in records if r.get("layer") == layer}
     if "block" in seen:

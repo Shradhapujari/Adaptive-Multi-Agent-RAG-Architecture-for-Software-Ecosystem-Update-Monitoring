@@ -1096,7 +1096,11 @@ def present_answer(query: str, results: Dict, model_spec: Optional[str] = None,
     guarded = layers.on("output")
     text, hits = guardrail.scrub(out.text) if guarded else (out.text, [])
     if guarded:
-        layers.log("output", "leak_scan", "block" if hits else "pass", kinds=hits)
+        # Provenance for a block: the retrieved rows that carried the leak.
+        layers.log("output", "leak_scan", "block" if hits else "pass", kinds=hits,
+                   docs=[layers.doc_hash(d) for k in ("releases", "community", "cve")
+                         for d in results.get(k) or ()
+                         if hits and guardrail.leaks(layers._row_text(d))])
     # The prompt asks the model not to contradict the verdict; this makes it
     # so whatever the model did, and covers the rule-composed fallback, which
     # is never shown the prompt at all. Same reason the leak scan is here.
