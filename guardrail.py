@@ -105,6 +105,16 @@ _DOWN = re.compile(r"\b(?:(?:is|was|are|were)\s+(?:currently\s+|still\s+)?down|o
 _NOT_DOWN = re.compile(r"\b(?:not|no|n't|never)\b", re.I)
 
 
+# answer_agent.NOT_FOUND, spelled out: answer_agent imports this module.
+_NOT_FOUND = "I cannot find that information in my source data."
+
+
+def _not_found_over_findings(text: str) -> bool:
+    """True if the first line is the not-found refusal and a later line cites a source."""
+    first, _, rest = text.strip().partition("\n")
+    return _NOT_FOUND.lower() in first.lower() and bool(_CITE_RE.search(rest))
+
+
 def _calls_up_down(text: str, haystack: str) -> bool:
     """True if the status page says all is operational and a sentence says down."""
     return bool(_ALL_UP.search(haystack)) and any(
@@ -661,6 +671,15 @@ def check(answer: str, evidence: Sequence, question: str = "", lead: str = "",
             "unsourced_cause", "the answer blames the failure on a vulnerability, but no "
                                "source that reports the failure names one \u2014 report the "
                                "failure and the advisories separately, without linking them"))
+    # "I cannot find that information in my source data." then "1. Logins were
+    # broken [Community - Computerworld, ...]" and two more cited items (live,
+    # "What broke in September?", 2026-12-03): the refusal line made the whole
+    # answer an abstention, so it passed while denying its own findings.
+    if _not_found_over_findings(text):
+        bad.append(Violation(
+            "not_found_with_findings", "the first line says the sources do not have the "
+                                       "answer, then cited findings follow — answer from "
+                                       f"the findings, or reply with “{_NOT_FOUND}” alone"))
     # "Stack Overflow was down as of 2026-03-11" over "All Systems Operational"
     # (demo sweep 6, 2026-11-30): the citation and date were real.
     if _calls_up_down(text, haystack):
