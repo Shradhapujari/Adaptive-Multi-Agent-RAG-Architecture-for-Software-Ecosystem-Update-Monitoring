@@ -629,10 +629,12 @@ def decide(pool: Sequence[dict], question: str, vendors: Iterable[str] = (),
                         f"{len(reports)} community reports of a problem from {posters} "
                         f"posters and no newer "
                         f"release note saying it is fixed")
-    # Both verdicts below stand on something *not* being in the pool: a caveat
-    # on fewer than K reports (else hold), safe on that and no advisory.
-    caveat = bool(caveats or (reports and fix_releases))
-    needs = {"community"} if caveat else {"cve", "community"} if releases else set()
+    # Both verdicts below stand on something *not* being in the pool: fewer
+    # than K reports (else hold) and no advisory (else patch_urgently). A
+    # caveat used to skip the advisory check as "also act", but "update, mind
+    # the breaking change" invites waiting where an exploited CVE says not to.
+    # Caveats and fix releases are releases, so `releases` covers both.
+    needs = {"cve", "community"} if releases else set()
     blind = sorted(unchecked & needs)
     if blind:
         return Decision("insufficient_evidence", [], obligations, "evidence_insufficient",
