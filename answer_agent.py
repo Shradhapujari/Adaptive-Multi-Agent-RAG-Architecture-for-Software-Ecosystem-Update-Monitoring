@@ -1084,6 +1084,18 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
                                    "sentence, then list the most recent sources as numbered "
                                    "findings, each with its date and its citation"
                                    if none_inside else "")
+    # A package OSV cleared has one fact to report, and it is stated by rule.
+    # llama3.1 turned "OSV: no known advisories against lodash 4.18.1" into
+    # "The lodash npm is safe" -- version and "known" gone (sweep 7, 2026-12-01).
+    live = results.get("live") or {}
+    if (live.get("kind") == "package_safety" and live.get("answer_only") and len(evidence) == 1
+            and evidence[0].label.startswith("OSV - ")
+            and "OSV: no known advisories against" in evidence[0].detail):
+        e = evidence[0]
+        return PresentedAnswer(
+            f"No known vulnerabilities: OSV lists no advisories against {e.title} [{e.label}].",
+            "rule-based", note="OSV found no advisories — stated as OSV states it, no model call",
+            evidence=evidence)
     spec = _resolve_spec(model_spec)
 
     if spec:
