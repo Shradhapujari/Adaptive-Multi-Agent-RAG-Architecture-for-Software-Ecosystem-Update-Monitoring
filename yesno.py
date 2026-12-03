@@ -420,9 +420,16 @@ def find_thread(question: str, pool: int = 100, timeout: int = 20,
         if not any(str(w).lower() in text for w in must_mention):
             return None
     if must_name:
-        text = (str(best[0].get("title", "")) + " "
-                + str(best[0].get("author_description") or "")).lower()
-        if not any(re.search(rf"(?<![\w-]){re.escape(str(n).lower())}(?![\w-])", text)
+        # In the title, or in the body of a post in the product's own
+        # subreddit. A body alone is a mention in passing: r/Android's
+        # LineageOS post lists Fedora among distros to install, and its "Why
+        # not?" was quoted on a Fedora 44 kernel/grub question (demo sweep 7).
+        title = str(best[0].get("title", "")).lower()
+        body = str(best[0].get("author_description") or "").lower()
+        sub = str(best[0].get("subreddit") or "").lower()
+        named = lambda n, t: re.search(  # noqa: E731
+            rf"(?<![\w-]){re.escape(str(n).lower())}(?![\w-])", t)
+        if not any(named(n, title) or (named(n, body) and str(n).lower() in sub)
                    for n in must_name):
             return None
     return best[0]

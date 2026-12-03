@@ -1351,6 +1351,7 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     # RDS MySQL 8.4, matched on "package"/"safe" alone (2026-11-28).
     pkg = (live_sources.package_ref(query)
            if live_sources.kind(query, g.vendor_names) == "package_safety" else None)
+    _named = [v for v in g.vendors if not v.via_alias]
     if thread is None and subject:
         # Scoped by the same subject filter the community pool gets, and for
         # the reason its docstring gives: a product match says the row is about
@@ -1369,7 +1370,11 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
             must_mention=subject,
             # The thread has to name the product, not just sit in its
             # subreddit (SuperTux in r/linux, see `yesno.find_thread`).
-            must_name=sorted({n for v in g.vendors
+            # Only products the question names outright, when it names one:
+            # "kernel" grounds Linux by alias, and an r/Android LineageOS
+            # thread naming Linux was quoted as the answer to a Fedora 44
+            # kernel/grub question (demo sweep 7, 2026-12-01).
+            must_name=sorted({n for v in (_named or g.vendors)
                               for n in (v.name, v.matched,
                                         *(a for a, c in vendor._ALIASES.items()
                                           if c == v.name))} | ({pkg[0]} if pkg else set())))

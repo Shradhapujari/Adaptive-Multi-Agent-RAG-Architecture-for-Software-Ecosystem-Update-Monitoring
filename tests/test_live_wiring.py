@@ -409,3 +409,18 @@ def test_a_question_naming_no_product_gets_no_verdict(empty_lake, monkeypatch):
     assert grounding.ground(q).vendors == []          # precondition: no catalog vendor
     r = app_1.run_pipeline(q, show_steps=False, web_fallback=False)
     assert r["decision"] is None
+
+
+@pytest.mark.parametrize("q,named,not_named", [
+    # Demo sweep 7 (2026-12-01): "kernel" grounds Linux by alias, so an r/Android
+    # LineageOS thread naming Linux was quoted as the top answer to a Fedora question.
+    ("Did the latest Fedora 44 update delete your kernel and grub?", {"fedora"}, {"linux", "kernel"}),
+    # With no product named outright, the alias is all there is, and it stays.
+    ("Did the latest kernel update break wifi?", {"kernel"}, set()),
+])
+def test_thread_must_name_the_product_the_question_names(empty_lake, monkeypatch, q, named, not_named):
+    import yesno
+    seen = {}
+    monkeypatch.setattr(yesno, "find_thread", lambda q, **k: seen.update(k))
+    app_1.run_pipeline(q, show_steps=False, web_fallback=False)
+    assert named <= set(seen["must_name"]) and not (not_named & set(seen["must_name"]))
