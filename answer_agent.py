@@ -822,7 +822,8 @@ def order_for_question(evidence: List[Evidence], query: str) -> List[Evidence]:
     "What broke in September?" listed one Edge post before five September
     Windows update pages, and the answer used only the post (3 of 3 runs;
     pages first, 3 of 3 used them). The thread's top comment stays first.
-    Order within a kind is kept."""
+    Order within a kind is kept, except that a break/crash question reads
+    the web pages reporting a problem first."""
     from graph import _BREAK_WORDS
     rank = {k: i for i, k in enumerate(_KIND_ORDER.get(_focus(query), _DEFAULT_ORDER))}
     broke = bool(_BREAK_WORDS.search(query or ""))
