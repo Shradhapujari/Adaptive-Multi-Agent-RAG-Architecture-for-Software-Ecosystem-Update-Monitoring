@@ -149,7 +149,9 @@ def package_ref(query: str) -> Optional[Tuple[str, Optional[str], Optional[str]]
     for rx in (_INSTALL, _BEFORE_CUE, _IS_VERSIONED):
         for m in rx.finditer(query):
             cand = m.group(m.lastindex).lower()
-            if cand not in _NOT_A_NAME:
+            # "Is lodash 4.17.20 npm safe?": the word before the cue is the
+            # version; the name is found by _IS_VERSIONED instead.
+            if cand not in _NOT_A_NAME and not re.fullmatch(r"v?\d+(?:\.\d+)*", cand):
                 name = cand
                 break
         if name:
