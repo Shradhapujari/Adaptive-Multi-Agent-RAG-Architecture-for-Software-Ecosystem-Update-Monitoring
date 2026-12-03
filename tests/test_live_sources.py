@@ -760,3 +760,99 @@ def test_first_party_evidence_is_typed_for_the_guard():
          "first_party": True, "tier": L.FIRST_PARTY_TIER},
         {"title": "u", "text": "b", "url": "https://n.com/a", "label": "News - N"}]})
     assert [e.source for e in ev] == ["incident", ""]
+
+
+# ─────────────────────────────────────────── past-tense outage questions
+
+@pytest.mark.parametrize("q", [
+    "Why did AWS go down in October 2025?",
+    "Why did AWS go down in May 2024?",
+    "Why was GitHub down in February 2018?",
+    "Why did Facebook go down in October 2021?",
+    "Why were Heroku apps down on June 10, 2025?",
+    "Why was the Cloudflare dashboard down on 2 November 2023?",
+    "Why did so many big websites go down on June 8, 2021?",
+    "Why did Cloudflare go down?",
+    "Why was Teams down in November 2026?",
+    # A failure at a named service, anchored in time, is an outage question.
+    "Why did Git operations fail on GitHub in November 2025?",
+    "Why did Azure AD authentication break on February 25, 2025?",
+    "Why did Cloudflare WARP fail on 12 June 2025?",
+    "What happened with CrowdStrike in July 2024?",
+])
+def test_past_tense_outage_questions_are_incidents(q):
+    assert L.kind(q) == "incident"
+
+
+@pytest.mark.parametrize("q,want", [
+    # An update that slowed or shut down the user's machine is a regression
+    # question: it keeps the feed path and its verdict.
+    ("Did Firefox 120 slow down my PC?", None),
+    ("Why did my laptop shut down after the Windows update?", None),
+    ("Did the 6.17 kernel break grub on Fedora?", None),
+    ("Why did Chrome crash after updating?", None),
+    # A present-tense failure is still a how-to, even at a status-page vendor.
+    ("How do I fix EACCES on npm install?", "howto"),
+    ("Why does npm install fail with EACCES?", "howto"),
+    # No time anchor: one user's failure, not an outage.
+    ("Why did my GitHub push fail?", None),
+    # "What happened" with no past date stays news.
+    ("What happened to Microsoft recently?", "news"),
+    # Is it down now is still the status page.
+    ("Is GitHub down?", "down_now"),
+    # Review, 2026-12-03: "go down" of a metric or the asker's own machine,
+    # inflected phrasals, a year on one user's failure, "may" the verb, and
+    # "what happened" to something other than the service. All as on main.
+    ("Did my battery life go down after the update?", None),
+    ("Why was my Mac slowing down after upgrading to Sonoma?", None),
+    ("Was the server shutting down after the patch?", None),
+    ("Why was my PC slow  down after the update?", None),
+    ("Why did my download speed go down?", None),
+    ("Why were my FPS going down in Windows 11?", None),
+    ("Why did my GitHub push fail in March 2025?", None),
+    ("Why did my npm install fail with EACCES in 2025?", "howto"),
+    ("Why did my GitHub Actions job fail, I may have a bad token?", None),
+    ("What happened to Microsoft's stock in 2024?", None),
+])
+def test_outage_cues_leave_regression_and_howto_questions_alone(q, want):
+    assert L.kind(q) == want
+
+
+# ─────────────────────────────────────────── products and regions name the vendor
+
+@pytest.mark.parametrize("q,vendor", [
+    ("Why were GCS uploads failing in us-central1?", "google cloud"),
+    ("Why was europe-west2 down?", "google cloud"),
+    ("Why did EC2 in ap-northeast-1 go down in 2019?", "aws"),
+    ("Why did Seamless SSO and Entra Connect Sync fail in 2025?", "azure"),
+    ("Why did the 1.1.1.1 DNS resolver stop working on 14 July 2025?", "cloudflare"),
+    ("Why were Jira and Confluence sites down for weeks?", "atlassian"),
+    ("Why did the Outlook.com sign-in break in 2024?", "microsoft"),
+    # The vendor's own name wins over its product's.
+    ("Was the GitHub Actions outage a GitHub problem?", "github"),
+])
+def test_a_product_or_region_names_its_vendor(q, vendor):
+    assert L.incident_product(q) == vendor
+    assert L.kind(q) == "incident"
+
+
+@pytest.mark.parametrize("q,want", [
+    # The asker's own job, or no time and no place, stays where it was.
+    ("Why did my S3 upload fail in us-east-1?", None),
+    ("Why was my BigQuery job failing in us-central1?", None),
+    ("Is Jira worth it in 2025?", None),
+    ("Why did Jira crash after the update?", None),
+    # Bare words that only sometimes mean the product are not aliases.
+    ("Why did the teams fail in 2024?", None),
+])
+def test_product_aliases_leave_other_questions_alone(q, want):
+    assert L.kind(q) == want
+
+
+def test_a_google_cloud_product_reads_the_google_cloud_history(monkeypatch):
+    _json_by_url(monkeypatch, {"status.cloud.google.com/incidents.json": ([
+        {"external_desc": "Cloud Storage errors in us-central1.", "begin": "2026-10-20T06:00:00+00:00",
+         "uri": "incidents/abc"}], None)})
+    _search_returns(monkeypatch, [])
+    docs, meta = L.fetch("incident", "Why were GCS uploads failing in us-central1?")
+    assert docs[0]["first_party"] and meta["source"].startswith("Google Cloud status history")

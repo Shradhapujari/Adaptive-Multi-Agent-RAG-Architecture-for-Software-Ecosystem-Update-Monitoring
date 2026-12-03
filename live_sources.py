@@ -67,6 +67,28 @@ _PKG_CUE = re.compile(r"\b(?:package|library|module|npm|pip|pypi)\b", _I)
 _SAFETY = re.compile(r"\b(?:safe|unsafe|vulnerab\w*|secure|malicious|compromised|backdoor\w*|cves?)\b", _I)
 _DOWN = re.compile(r"\b(?:is|are)\b.*\bdown\b|\bdown (?:right )?now\b|\bnot (?:working|loading)\b", _I)
 _INCIDENT = re.compile(r"\b(?:outages?|incidents?|went down|was down|disruptions?|downtime)\b", _I)
+# One clause: up to a sentence end. A dot inside a name ("1.1.1.1",
+# "Outlook.com") does not end it.
+_CLAUSE = r"(?:[^.?!]|\.(?=\w))"
+# "Why did AWS go down?", "Why was GitHub down in 2018?": the past tense with
+# words between. Gated in _service_down.
+_WENT_DOWN = re.compile(r"\b(?:go|gone|went|was|were|been)\b" + _CLAUSE + r"{0,40}?\bdown\b", _I)
+# A phrasal "slow down" / "shutting down" is a machine after an update, not a
+# service outage: left to the feed path.
+_PHRASAL_DOWN = re.compile(r"\b(?:slow|shut|break|broke|back|turn|count|calm|cool|wind|scal|cut"
+                           r"|let|put|tone|narrow|track|hunt|pin|boil|close|lock)\w*\s+down\b", _I)
+# "my push", "our site": one user's problem, not the vendor's outage.
+_OWN = re.compile(r"\b(?:my|our|mine|i|i'm|we)\b", _I)
+# "Why did Git operations fail on GitHub in November 2025?": a past failure.
+# "What happened with CrowdStrike in July 2024?" needs the date right after the
+# name: "What happened to Microsoft's stock in 2024?" is not an outage.
+_PAST_FAILURE = re.compile(r"\b(?:did|was|were)\b" + _CLAUSE + r"*\b(?:fail\w*|break|broke|broken"
+                           r"|stop(?:ped)? working|crash\w*)\b"
+                           r"|\bwhat happened (?:with|to) (?:the )?[\w.]+(?: [\w.]+)? (?:in|on|during)\b", _I)
+# A stated date: a year or a month name. "recently" is not one: "What happened
+# to Microsoft recently?" is news. "may" counts only before a day or year.
+_STATED_DATE = re.compile(r"\b(?:19|20)\d\d\b|\bmay \d|\b(?:"
+                          + "|".join(m for m in temporal._MONTHS if m != "may") + r")\b", _I)
 _EOL = re.compile(r"\bend[- ]of[- ]life\b|\beol\b|\bstill supported\b|\bend of support\b"
                   r"|\bsupport(?:ed)? (?:until|ends?)\b", _I)
 _CHOOSE = re.compile(r"\bshould i (?:use|pick|choose|go with|learn)\b.*\bor\b"
@@ -141,6 +163,23 @@ def package_ref(query: str) -> Optional[Tuple[str, Optional[str], Optional[str]]
     return name, _ecosystem(query), v.group(1) if v else None
 
 
+def _service_failed(q: str) -> bool:
+    """A past failure at a service with its own incident source, at a stated
+    time or in a named region, not the asker's own, with no update in the question (an update
+    keeps the verdict)."""
+    return bool(_PAST_FAILURE.search(q) and incident_product(q)
+                and (_STATED_DATE.search(q) or _region_vendor(q))
+                and not _UPDATE_CUE.search(q) and not _OWN.search(q))
+
+
+def _service_down(q: str) -> bool:
+    """A past "went down" at a known service or at a stated time. Not a
+    phrasal "slowing down", not the asker's own machine, no update."""
+    return bool(_WENT_DOWN.search(q) and (incident_product(q) or _STATED_DATE.search(q))
+                and not _PHRASAL_DOWN.search(q) and not _UPDATE_CUE.search(q)
+                and not _OWN.search(q))
+
+
 def catalog_package(query: str, vendors: Sequence[str] = ()) -> bool:
     """Is this a safety question about a catalog product at a version, which
     may also be a PyPI or npm package?
@@ -176,7 +215,7 @@ def kind(query: str, vendors: Sequence[str] = ()) -> Optional[str]:
         return "package_safety"
     if _DOWN.search(q) and status_product(q):
         return "down_now"
-    if _INCIDENT.search(q) or _DOWN.search(q):
+    if _INCIDENT.search(q) or _DOWN.search(q) or _service_down(q) or _service_failed(q):
         return "incident"
     if _EOL.search(q):
         return "eol"
@@ -341,11 +380,39 @@ INCIDENT_DOMAINS = {
 }
 
 
+# Products asked about by their own name: "GCS uploads", "Entra sign-in",
+# "the 1.1.1.1 resolver". Each reads its vendor's incident history. Only
+# names that mean the product: "Teams", "Lambda" or "Workers" alone do not.
+INCIDENT_ALIASES = {
+    "google cloud": ("gcs", "google cloud storage", "vertex ai", "bigquery", "gke",
+                     "compute engine", "cloud run", "cloud sql"),
+    "aws": ("amazon s3", "s3", "ec2", "kinesis", "cloudfront", "dynamodb", "route 53",
+            "amazon web services"),
+    "azure": ("entra", "azure ad", "seamless sso", "front door"),
+    "microsoft": ("microsoft 365", "office 365", "m365", "outlook.com", "microsoft teams"),
+    "cloudflare": ("1.1.1.1", "workers kv"),
+    "atlassian": ("jira", "confluence", "bitbucket"),
+    "github": ("github actions", "github pages", "copilot"),
+}
+# A cloud region names its vendor and places the failure: us-central1 and
+# europe-west2 are Google Cloud, us-east-1 and ap-northeast-1 are AWS.
+_REGIONS = (("google cloud", re.compile(
+                r"\b(?:us|europe|asia|australia|northamerica|southamerica|me|africa)-[a-z]+\d\b", _I)),
+            ("aws", re.compile(r"\b(?:us|eu|ap|sa|ca|me|af|il|mx)-[a-z]+-\d\b", _I)))
+
+
+def _region_vendor(q: str) -> Optional[str]:
+    return next((v for v, rx in _REGIONS if rx.search(q)), None)
+
+
 def incident_product(query: str) -> Optional[str]:
-    """The vendor with a known first-party incident source the question names."""
+    """The vendor with a known first-party incident source the question
+    names: by its own name, by one of its products, or by one of its regions."""
     q = (query or "").lower()
-    return next((p for p in (*STATUS_HOSTS, *INCIDENT_DOMAINS)
-                 if re.search(rf"\b{re.escape(p)}\b", q)), None)
+    named = lambda p: re.search(rf"\b{re.escape(p)}\b", q)  # noqa: E731
+    return (next((p for p in (*STATUS_HOSTS, *INCIDENT_DOMAINS) if named(p)), None)
+            or next((v for v, ps in INCIDENT_ALIASES.items() if any(named(p) for p in ps)), None)
+            or _region_vendor(q))
 
 
 def _vendor_page(d: dict, mine: Sequence[str]) -> bool:
