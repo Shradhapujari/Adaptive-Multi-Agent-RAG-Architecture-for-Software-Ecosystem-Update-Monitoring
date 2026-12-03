@@ -51,6 +51,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 from fetch_union import doc_key
+import layers
 
 __all__ = [
     "DEFAULT_PATH",
@@ -593,7 +594,10 @@ def caching_fetch(store: Optional[Store], pool: str,
             return rows
         if live:
             try:
-                store.record_documents(pool, live)
+                # Through the tool layer's gate: a row the screen or the leak
+                # scan flags waits for approval instead of being persisted.
+                # The rows returned are unchanged; `union_fetch` screens them.
+                store.record_documents(pool, layers.hold(pool, live))
             except sqlite3.Error:
                 pass
             return live

@@ -37,6 +37,7 @@ from functools import lru_cache
 from typing import Dict, List, Optional, Tuple
 
 import guardrail
+import layers
 import model_select
 import vendor
 from agent_rules import rules_block
@@ -1092,13 +1093,17 @@ def present_answer(query: str, results: Dict, model_spec: Optional[str] = None,
                                evidence=collect_evidence(results, per_kind=per_kind))
 
     out = _present(query, results, model_spec, window_note, per_kind)
-    text, hits = guardrail.scrub(out.text)
+    guarded = layers.on("output")
+    text, hits = guardrail.scrub(out.text) if guarded else (out.text, [])
+    if guarded:
+        layers.log("output", "leak_scan", "block" if hits else "pass", kinds=hits)
     # The prompt asks the model not to contradict the verdict; this makes it
     # so whatever the model did, and covers the rule-composed fallback, which
     # is never shown the prompt at all. Same reason the leak scan is here.
     lead = verdict_lead(results.get("decision"))
     body = text[len(lead):] if lead and text.startswith(lead) else text
-    kept = drop_verdict_denials(body, (results.get("decision") or {}).get("verdict"))
+    kept = (drop_verdict_denials(body, (results.get("decision") or {}).get("verdict"))
+            if guarded else body)
     notes = ["leak scan: " + ", ".join(hits)] if hits else []
     if kept.strip() != body.strip():
         text = (lead + (kept if kept.startswith("\n") else f" {kept}")).strip()
@@ -1182,10 +1187,16 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
                     # over one bad span.
                     # The lead is checked too: it is printed above this text,
                     # so its count has to match what the text cites.
+                    # Output layer off: the model's prose is shown unchecked,
+                    # which is the baseline the ablation measures against.
+                    if not layers.on("output"):
+                        return PresentedAnswer(text, "llm", client.spec, evidence=evidence)
                     verdict = guardrail.check(
                         text, evidence, query, lead=verdict_lead(results.get("decision")),
                         latest=str((results.get("headline") or {}).get("version") or ""),
                         verdict=(results.get("decision") or {}).get("verdict"))
+                    layers.log("output", "grounding_check", "pass" if verdict.ok else "block",
+                               attempt=attempt, violations=[str(v) for v in verdict.violations][:5])
                     if verdict.ok:
                         return PresentedAnswer(text, "llm", client.spec,
                                                evidence=evidence)

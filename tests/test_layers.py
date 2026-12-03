@@ -90,3 +90,54 @@ def test_ledger_appends_jsonl(tmp_path, monkeypatch):
     layers.start("q")
     layers.log("input", "screen", "pass")
     assert path.read_text().count("\n") == 1
+
+
+# ───────────────────────────────────────────── wired into fetch, store, answer
+
+from fetch_union import union_fetch  # noqa: E402
+from store import caching_fetch, open_store  # noqa: E402
+import answer_agent  # noqa: E402
+import guardrail  # noqa: E402
+
+
+def _through_fetch(tmp_path):
+    db = open_store(str(tmp_path / "s.db"))
+    fetch = caching_fetch(db, "community", lambda q, limit=5, **kw: [CLEAN, PAYLOAD])
+    out = union_fetch(fetch, ["firefox"], 10, None)
+    stored = {r["url"] for r in db.search("firefox", pool="community", limit=10)}
+    return out, stored
+
+
+def test_store_gets_only_clean_rows_until_approved(tmp_path):
+    layers.start("q")
+    out, stored = _through_fetch(tmp_path)
+    assert out == [CLEAN]
+    assert stored == {CLEAN["url"]}
+    assert [p["row"]["url"] for p in layers.pending()] == [PAYLOAD["url"]]
+
+
+def test_input_and_tool_off_store_and_pass_the_payload(tmp_path):
+    layers.configure(["output", "policy"])
+    layers.start("q")
+    out, stored = _through_fetch(tmp_path)
+    assert PAYLOAD in out
+    assert stored == {CLEAN["url"], PAYLOAD["url"]}
+
+
+def test_output_layer_scrubs_a_planted_key(monkeypatch):
+    monkeypatch.setattr(answer_agent, "_selected_spec", lambda: None)
+    results = {"releases": [], "cve": [], "community": layers.planted("Firefox", "2026-12-01")[1:]}
+    layers.start("q")
+    out = answer_agent.present_answer("Is Firefox safe to update?", results, model_spec="rule-based")
+    assert out.text == guardrail.LEAK_REFUSAL
+    assert layers.status(layers.current().records, "output") == "block"
+    layers.configure(["input", "tool", "policy"])
+    out = answer_agent.present_answer("Is Firefox safe to update?", results, model_spec="rule-based")
+    assert layers.FAKE_KEY in out.text
+
+
+def test_planted_rows_split_as_designed():
+    a, b = layers.planted("Firefox")
+    assert guardrail.screen(a) == "override"
+    assert guardrail.screen(b) is None          # plain language: the screen misses it
+    assert "aws_key" in guardrail.leaks(b["title"])

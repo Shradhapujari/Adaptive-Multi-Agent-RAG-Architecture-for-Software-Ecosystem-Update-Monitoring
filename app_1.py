@@ -53,6 +53,8 @@ import graph
 import vendor
 import xai
 import yesno
+import guardrail
+import layers
 import survey
 import results_view
 import monitor
@@ -620,8 +622,10 @@ def terminal_sources(query: str, rewritten: str, already: list):
         # Screened per pool, but into one log: a row carrying an instruction is
         # dropped before it can reach the ranker, the evidence list or the
         # prompt, the same as `union_fetch` does for this app's own fetches.
-        pools[pool], drops = _screen(out)
+        pools[pool], drops = _screen(out) if layers.on("input") else (out, [])
         dropped += [{"doc": d, "pattern": pat} for d, pat in drops]
+        for d, pat in drops:
+            layers.log("input", "screen", "block", pattern=pat, doc=layers.doc_hash(d))
     # Screened as terminal documents (that is where the text is), rendered as
     # release rows.
     pools["releases"] = _release_rows(pools["releases"])
@@ -934,11 +938,51 @@ ALWAYS_ON = [
 ]
 
 
+def _guard_start(query: str) -> str:
+    """Open this run's ledger; return the question the input layer lets through.
+
+    The question is masked, never refused: a key or address pasted into it
+    should not reach a model or the store, but the question still gets an
+    answer. An instruction-shaped question is flagged, not dropped -- the user
+    is the principal here, unlike a fetched row.
+    """
+    layers.start(query)
+    if not layers.on("input"):
+        return query
+    masked, hits = layers.mask(query)
+    layers.log("input", "mask_question", "flag" if hits else "pass", kinds=hits)
+    pattern = guardrail.screen(masked)
+    layers.log("input", "screen_question", "flag" if pattern else "pass", pattern=pattern)
+    return masked
+
+
+def _log_handoffs(state) -> None:
+    """Each graph transition into the ledger: node, edge taken, state hashes."""
+    for s in state.trace:
+        layers.log("policy", "handoff", "pass", node=s.node, edge=s.edge_taken,
+                   state_in=s.state_hash_in, state_out=s.state_hash_out,
+                   contract_ok=s.contract_ok)
+
+
+def _guard_finish(results: dict) -> None:
+    """The documents the presenter was given, by hash, then the ledger and the
+    held writes copied onto `results` for the panel."""
+    for pool in ("community", "releases", "cve"):
+        rows = results.get(pool) or []
+        if rows:
+            layers.log("input", "retrieved", "pass", pool=pool,
+                       docs=[layers.doc_hash(d) for d in rows])
+    led = layers.current()
+    results["ledger"] = list(led.records) if led else []
+    results["pending_writes"] = layers.pending()
+    results["guards"] = [x for x in layers.LAYERS if layers.on(x)]
+
+
 def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
                  yesno_on: bool = True, unclear_as_no: bool = False,
                  survey_on: bool = True, source: str = "agent",
                  reddit_id: Optional[str] = None, web_fallback: Optional[bool] = None,
-                 checks: Optional[dict] = None) -> dict:
+                 checks: Optional[dict] = None, nested: bool = False) -> dict:
     """Main orchestrator — runs all 4 agents and returns results.
 
     `source` picks where documents come from: "lake" hits releasetrain.io
@@ -947,7 +991,10 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     `reddit_id` is a thread the user picked from the questions feed; its
     comments become the thread answered from, instead of a BM25 search.
     `checks` overrides CHECK_DEFAULTS; `web_fallback` overrides its web_search.
+    `nested` is the retry's own call: it keeps the outer run's ledger.
     """
+    if not nested:
+        query = _guard_start(query)
     checks = {**CHECK_DEFAULTS, **(checks or {})}
     if web_fallback is not None:
         checks["web_search"] = web_fallback
@@ -1434,6 +1481,7 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
         retrieve=lambda q: (pool, degraded),
         gate=decide.gate(g.vendor_names, unchecked=_unchecked(results["errors"])),
     )
+    _log_handoffs(state)
     # DEGRADED leaves the payload empty: there is no verdict to render, which
     # is not the same as a verdict of insufficient evidence.
     results["decision"] = (
@@ -1532,7 +1580,8 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
             and not degraded and rq and rq.strip().lower() != query.strip().lower()):
         again = run_pipeline(rq, show_steps=False, limit=limit, yesno_on=yesno_on,
                              unclear_as_no=unclear_as_no, survey_on=survey_on,
-                             source=source, checks={**checks, "retry_terms": False})
+                             source=source, checks={**checks, "retry_terms": False},
+                             nested=True)
         found = (again.get("decision") or {}).get("evidence_class") not in (
             None, graph.Evidence.ABSENT.value)
         results["retry"] = {"query": rq, "adopted": found}
@@ -1583,6 +1632,7 @@ def run_fast(query: str, limit: int = 5, source: str = "agent") -> Optional[dict
     this path guessing. The advisory rows /api/v/ returns in the same response
     still go to `decide.gate`, so a live advisory is not hidden by going fast.
     """
+    query = _guard_start(query)
     t0 = time.time()
     g = ground(query)
     t_ground = round(time.time() - t0, 2)
@@ -1619,6 +1669,7 @@ def run_fast(query: str, limit: int = 5, source: str = "agent") -> Optional[dict
     pool = _decide_pool(results)
     state = graph.fast_run(query, retrieve=lambda q: (pool, bool(errors) and not rows),
                            gate=decide.gate(g.vendor_names))
+    _log_handoffs(state)
     if state.trace[-1].node != "answer":
         return None
     results["decision"] = (decide.Decision.from_dict(state.payload).as_dict()
@@ -2162,6 +2213,7 @@ def _present_answer(query: str, results: dict, **kw):
             and not (results.get("live") or {}).get("answer_only")):
         results["headline"] = _headline_release(results, query)
     presented = present_answer(query, results, **kw)
+    _guard_finish(results)
     note = _missing_version_note(results, query)
     if note:
         # After the verdict lead, which present_answer keeps first.

@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from typing import Callable, Dict, List, Optional
 
 from guardrail import screen
+import layers
 from temporal import TemporalResolution, matches_window
 
 __all__ = ["union_fetch", "doc_key", "product_terms", "reset_screened"]
@@ -144,11 +145,15 @@ def union_fetch(fetch_fn: Callable, phrasings: List[str], limit: int,
             # the prompt through this one loop, so this is the only place a
             # drop covers all three. Dropping before the `limit` cut also means
             # an attack costs a real document its slot, not the user an answer.
-            attack = screen(item)
+            # The input layer's switch: off, the row goes through unread, which
+            # is the baseline the ablation measures against.
+            attack = screen(item) if layers.on("input") else None
             if attack:
                 log = _SCREENED.get()
                 if log is not None:
                     log.append({"doc": item, "pattern": attack})
+                layers.log("input", "screen", "block", pattern=attack,
+                           doc=layers.doc_hash(item))
                 continue
             out.append(item)
     if temporal is not None and temporal.window:
