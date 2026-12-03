@@ -640,6 +640,10 @@ def verdict_lead(decision: Optional[Dict]) -> str:
     """
     if not decision or decision.get("verdict") not in _MUST_LEAD:
         return ""
+    # The question did not ask for a verdict (`graph.asks_verdict`): the answer
+    # leads and the console shows the verdict as a note. Unset means asked.
+    if decision.get("asked") is False:
+        return ""
     from decide import LEAD
     return f"{LEAD[decision['verdict']]}: {decision.get('rationale', '')}.".strip()
 

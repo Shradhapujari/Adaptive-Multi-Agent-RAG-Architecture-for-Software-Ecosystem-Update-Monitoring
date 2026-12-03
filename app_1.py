@@ -1443,6 +1443,7 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
            "pool_size": len(pool), "shown": shown,
            "citable_kinds": sorted(g.citable_kinds)}
         if state.payload else None)
+    _mark_asked(results, query)
     results["timing"]["decision"] = round(time.time() - t0, 2)
 
     results["extracted"] = None
@@ -1538,6 +1539,7 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
         results["retry"] = {"query": rq, "adopted": found}
         if found:
             again["original_query"] = query
+            _mark_asked(again, query)   # asked of the user's words, not the rewrite
             again["retry"] = results["retry"]
             return again
 
@@ -1571,6 +1573,16 @@ def _on_subject(rows: list, vendors, strict: bool = True) -> list:
     return [r for r in rows if vendor.classify_record(r) != "advisory"
             or any(vendor.advisory_names_vendor(r, v.name) and (not strict or about(r, v.name))
                    for v in vendors)]
+
+
+def _mark_asked(results: dict, query: str) -> None:
+    """Record on the decision whether the question asked for a verdict. When
+    it did not, the answer leads and the verdict is a note under it
+    (`answer_agent.verdict_lead`, `_tab_short`): "What is Chrome 131?" opened
+    "Patch now: 5 advisory document(s)" (sweep, 2026-12-01)."""
+    dec = results.get("decision")
+    if dec:
+        dec["asked"] = graph.asks_verdict(query, dec.get("verdict"))
 
 
 def run_fast(query: str, limit: int = 5, source: str = "agent") -> Optional[dict]:
@@ -1626,6 +1638,7 @@ def run_fast(query: str, limit: int = 5, source: str = "agent") -> Optional[dict
                               "path": [st.node for st in state.trace], "step_ms": _step_ms(state),
                               "pool_size": len(pool), "shown": len(results["releases"]),
                               "citable_kinds": sorted(g.citable_kinds)})
+    _mark_asked(results, query)
     results["route"] = {"mode": "fast", "why": graph.route_query(query)[1]}
     results["timing"]["decision"] = round(time.time() - t0, 2)
     return results
@@ -2429,15 +2442,16 @@ def _tab_short(results: dict, presented=None) -> None:
     # Under Patch now too: the model's first sentence there was a denial one
     # run and a hedge the next ("...do not indicate these are critical or
     # unpatched", 2026-11-12), each printed as the answer under a red badge.
+    asked = (dec or {}).get("asked") is not False
     if presented is not None and (_ASKS_WHAT.match(query)
-                                  or (dec or {}).get("verdict") == "patch_urgently"):
+                                  or (asked and (dec or {}).get("verdict") == "patch_urgently")):
         # Composed from the advisory rows when there are any, so the count is
         # the Sources tab's; the model's headline otherwise.
         line = answer_agent.summary_line(presented.evidence) or line
     if presented is not None and graph.asks(query) == "cve" and _NEWEST.search(query):
         newest = answer_agent.newest_advisory_line(presented.evidence)
         line = f"{newest} {line}".strip() if newest else line
-    if line and _ASKS_WHAT.match(query):
+    if line and (_ASKS_WHAT.match(query) or not asked):
         st.markdown(f"### {line}")
         if dec and dec.get("verdict") not in (None, "safe", "insufficient_evidence"):
             icon, label = _VERDICT_BADGE.get(dec["verdict"], ("⚪", dec["verdict"]))
