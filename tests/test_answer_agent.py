@@ -214,6 +214,15 @@ def test_the_shape_example_is_marked_as_invented():
     assert "never the content" in prompt
 
 
+def test_the_shape_example_names_no_product_to_copy():
+    """Marked invented, the Edge example still leaked: "Is lodash 4.17.20
+    safe?" opened "The latest Edge update is not the question, but..."
+    (2026-12-03). The example carries placeholders, not content."""
+    prompt = build_cited_prompt("Is lodash 4.17.20 safe?", collect_evidence(RESULTS))
+    for borrowed in ("Edge", "edge://", "KB5121767", "144.0.3719", "Dark mode", "hijacked"):
+        assert borrowed not in prompt, borrowed
+
+
 def test_a_refusal_may_name_the_grade_it_could_not_establish():
     """The honest answer to an ungradeable severity question has to be able to
     say the word: flagging it would leave nothing correct to write. Denying
