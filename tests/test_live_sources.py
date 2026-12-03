@@ -632,9 +632,9 @@ def test_incident_reads_the_status_history_before_the_press(monkeypatch):
 def test_incident_history_keeps_the_asked_window(monkeypatch):
     monkeypatch.setenv("MARAG_NOW", "2026-12-03")
     _json_by_url(monkeypatch, {"githubstatus.com": (_GH_HISTORY, None)})
-    _search_returns(monkeypatch, [])
+    _search_returns(monkeypatch, [_PRESS])     # dated 20 November: outside the window
     docs, _ = L.fetch("incident", "What was the GitHub outage in October 2026 about?")
-    assert [d["title"] for d in docs if d.get("first_party")] == ["Pages degraded"]
+    assert [d["title"] for d in docs] == ["Pages degraded"]
 
 
 def test_unread_status_history_is_reported_not_silent(monkeypatch):
@@ -688,9 +688,62 @@ def test_an_old_incident_is_not_searched_in_the_last_month(monkeypatch):
     monkeypatch.setenv("MARAG_NOW", "2026-12-03")
     seen = []
     _json_by_url(monkeypatch, {})
-    _search_returns(monkeypatch, [], seen=seen)
-    L.fetch("incident", "What was the CrowdStrike outage in July 2024 about?")
+    _search_returns(monkeypatch, [
+        {"title": "CrowdStrike outage anniversary", "body": "b", "url": "https://n.com/late",
+         "date": "2026-07-19T00:00:00+00:00", "source": "N"},
+        {"title": "CrowdStrike update crashes Windows", "body": "b", "url": "https://n.com/then",
+         "date": "2024-07-19T09:00:00+00:00", "source": "N"}], seen=seen)
+    docs, _ = L.fetch("incident", "What was the CrowdStrike outage in July 2024 about?")
     assert seen and all(s["timelimit"] is None for s in seen)
+    # Unbounded search, so the asked window does the cutting.
+    assert [d["url"] for d in docs] == ["https://n.com/then"]
+
+
+@pytest.mark.parametrize("payload", [{"incidents": "maintenance"}, {"incidents": [None, 3]},
+                                     {"incidents": [{"incident_updates": [None, "x"]}]}])
+def test_odd_statuspage_payloads_do_not_crash(monkeypatch, payload):
+    _json_by_url(monkeypatch, {"githubstatus.com": (payload, None)})
+    _search_returns(monkeypatch, [])
+    L.fetch("incident", "What was the GitHub outage about?")
+
+
+def test_odd_google_cloud_payloads_do_not_crash(monkeypatch):
+    _json_by_url(monkeypatch, {"status.cloud.google.com": (
+        [None, {"most_recent_update": "text", "begin": "2026-10-20T06:00:00+00:00"}], None)})
+    _search_returns(monkeypatch, [])
+    docs, _ = L.fetch("incident", "What caused the Google Cloud outage?")
+    assert docs[0]["first_party"]
+
+
+def test_a_window_older_than_the_history_is_reported(monkeypatch):
+    # Statuspage keeps the latest 50 incidents: October 2018 is not "nothing happened".
+    monkeypatch.setenv("MARAG_NOW", "2026-12-03")
+    _json_by_url(monkeypatch, {"githubstatus.com": (_GH_HISTORY, None)})
+    _search_returns(monkeypatch, [])
+    docs, meta = L.fetch("incident", "Why was GitHub down in October 2018?")
+    assert not docs and meta["first_party"] == 0
+    assert meta["error"].startswith("GitHub status history reaches back only to 2026-10-05")
+
+
+def test_incidents_without_a_shortlink_keep_their_own_url(monkeypatch):
+    rows = {"incidents": [dict(name=n, id=i, created_at="2026-11-20T10:00:00Z") for n, i in
+                          (("A", "a1"), ("B", "b2"))]}
+    _json_by_url(monkeypatch, {"githubstatus.com": (rows, None)})
+    _search_returns(monkeypatch, [])
+    docs, _ = L.fetch("incident", "What was the GitHub outage about?")
+    assert {d["url"] for d in docs} == {"https://www.githubstatus.com/incidents/a1",
+                                        "https://www.githubstatus.com/incidents/b2"}
+
+
+def test_only_the_vendors_own_path_on_a_shared_host_is_first_party(monkeypatch):
+    _json_by_url(monkeypatch, {})
+    _search_returns(monkeypatch, [
+        {"title": "How we survived the AWS outage", "body": "b", "date": "", "source": "AWS",
+         "url": "https://aws.amazon.com/blogs/startups/how-we-survived/"},
+        {"title": "Summary of the AWS Service Event", "body": "b", "date": "", "source": "AWS",
+         "url": "https://aws.amazon.com/message/101925/"}])
+    docs, _ = L.fetch("incident", "What caused the AWS outage?")
+    assert [d["url"] for d in docs if d.get("first_party")] == ["https://aws.amazon.com/message/101925/"]
 
 
 def test_first_party_evidence_is_typed_for_the_guard():
