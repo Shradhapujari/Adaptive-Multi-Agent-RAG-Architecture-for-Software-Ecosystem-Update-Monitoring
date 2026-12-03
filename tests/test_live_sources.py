@@ -759,6 +759,7 @@ def test_first_party_evidence_is_typed_for_the_guard():
 
 @pytest.mark.parametrize("q", [
     "Why did AWS go down in October 2025?",
+    "Why did AWS go down in May 2024?",
     "Why was GitHub down in February 2018?",
     "Why did Facebook go down in October 2021?",
     "Why were Heroku apps down on June 10, 2025?",
@@ -792,6 +793,19 @@ def test_past_tense_outage_questions_are_incidents(q):
     ("What happened to Microsoft recently?", "news"),
     # Is it down now is still the status page.
     ("Is GitHub down?", "down_now"),
+    # Review, 2026-12-03: "go down" of a metric or the asker's own machine,
+    # inflected phrasals, a year on one user's failure, "may" the verb, and
+    # "what happened" to something other than the service. All as on main.
+    ("Did my battery life go down after the update?", None),
+    ("Why was my Mac slowing down after upgrading to Sonoma?", None),
+    ("Was the server shutting down after the patch?", None),
+    ("Why was my PC slow  down after the update?", None),
+    ("Why did my download speed go down?", None),
+    ("Why were my FPS going down in Windows 11?", None),
+    ("Why did my GitHub push fail in March 2025?", None),
+    ("Why did my npm install fail with EACCES in 2025?", "howto"),
+    ("Why did my GitHub Actions job fail, I may have a bad token?", None),
+    ("What happened to Microsoft's stock in 2024?", None),
 ])
 def test_outage_cues_leave_regression_and_howto_questions_alone(q, want):
     assert L.kind(q) == want
