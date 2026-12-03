@@ -1504,7 +1504,10 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     if (web_fallback and state.evidence is graph.Evidence.ABSENT and not degraded):
         t0 = time.time()
         import websearch
-        web_docs, meta = websearch.fallback(query, limit=limit)
+        tr = results.get("temporal")
+        web_docs, meta = websearch.fallback(
+            websearch.fallback_query(query, getattr(tr, "window", None), bool(g.vendor_names)),
+            limit=limit)
         results["web_fallback"] = meta
         # The web feeds the answer paragraph, never the verdict. A second gate
         # run over these docs used to replace the decision here, but decide has
