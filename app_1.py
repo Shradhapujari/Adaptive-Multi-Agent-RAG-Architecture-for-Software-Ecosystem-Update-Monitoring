@@ -41,6 +41,7 @@ from typing import Dict, List, Optional, Tuple
 import dataclasses
 from temporal import TemporalResolution, resolve_temporal, matches_window
 from temporal import now as _clock
+from temporal import PRESENT_TENSE as _PRESENT_TENSE
 from fetch_union import union_fetch, product_terms, reset_screened
 from agent_rules import rules_block
 import answer_agent
@@ -2108,8 +2109,7 @@ def _nvd_days(query: str, temporal) -> int:
     return (_clock().date() - temporal.window[0]).days + 1
 
 
-_PRESENT_TENSE = re.compile(
-    r"\b(?:right\s+now|as\s+of\s+now|at\s+the\s+moment|currently|nowadays|at\s+present)\b", re.I)
+
 
 
 def _present_answer(query: str, results: dict, **kw):

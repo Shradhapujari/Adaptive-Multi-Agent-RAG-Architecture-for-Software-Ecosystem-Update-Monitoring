@@ -157,6 +157,31 @@ def _rule_recent(m, today: date):
     return _span(start, today), start, today
 
 
+# "right now", "currently": the present, not a date range to keep sources
+# inside. An advisory filed last week is still open now (app_1._nvd_days,
+# answer_agent.scope_to_window).
+PRESENT_TENSE = re.compile(
+    r"\b(?:right\s+now|as\s+of\s+now|at\s+the\s+moment|currently|nowadays|at\s+present)\b", re.I)
+
+
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july",
+           "august", "september", "october", "november", "december")
+
+
+def _rule_month(m, today: date):
+    """"in September" / "September 2025": that month, the latest one not in
+    the future when no year is given. The current month ends today."""
+    name, y = m.group("m") or m.group("m2"), m.group("y") or m.group("y2")
+    month = _MONTHS.index(name.lower()) + 1
+    year = int(y) if y else (
+        today.year if month <= today.month else today.year - 1)
+    start = date(year, month, 1)
+    end = min(_prev_month(date(year + month // 12, month % 12 + 1, 1))[1], today)
+    if end < start:
+        return None
+    return _span(start, end), start, end
+
+
 _RULES: List[Tuple[re.Pattern, object]] = [
     # "in the past 7 days", "over the last two weeks", "in the last 3 months"
     (re.compile(
@@ -174,6 +199,11 @@ _RULES: List[Tuple[re.Pattern, object]] = [
     (re.compile(r"\b(?:right\s+now|as\s+of\s+now|at\s+the\s+moment|currently|"
                 r"nowadays|at\s+present)\b", re.I), _rule_offset_day(0)),
     (re.compile(r"\b(?:recently|lately|in\s+recent\s+days)\b", re.I), _rule_recent),
+    # A month is a date only after "in"/"during" or before a year: "May I
+    # update?" and "the March of Dimes" are not (demo sweep 7, 2026-12-01:
+    # "What broke in September?" resolved to no window at all).
+    (re.compile(r"\b(?:(?:in|during)\s+(?P<m>" + "|".join(_MONTHS) + r")(?:\s+(?P<y>\d{4}))?"
+                r"|(?P<m2>" + "|".join(_MONTHS) + r")\s+(?P<y2>\d{4}))\b", re.I), _rule_month),
 ]
 
 # NOTE what is deliberately absent: "latest", "newest", "current version".

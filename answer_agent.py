@@ -34,7 +34,7 @@ import os
 import re
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import guardrail
 import model_select
@@ -985,6 +985,36 @@ def unresolved_products(query: str, results: Dict) -> List[str]:
             and re.search(_VERSIONED.format(re.escape(t)), query, re.I)]
 
 
+def scope_to_window(evidence: List[Evidence], results: Dict) -> Tuple[List[Evidence], str, bool]:
+    """Keep the paragraph inside the time the question asked about.
+
+    "What broke in September?" cited posts from May 2026 and Nov 2025 beside
+    the one September post, and "Any critical Linux updates today?" said
+    "There are Linux kernel updates today" over advisories from Sep 16 to
+    Nov 30 (demo sweep 7, 2026-12-01). When a dated source falls inside the
+    window, dated ones outside it are left out; undated ones stay, since their
+    date is unknown. When none falls inside, all stay and the note tells the
+    model to say so. The verdict's advisories always stay: the lead counts them.
+    Present-tense words ("right now") set no range to keep to.
+
+    Returns (evidence, window label, whether no dated source is inside). The
+    label is prose for the paragraph; the instruction for the empty case goes
+    in the prompt only, or the rule-based paragraph prints it to the reader."""
+    from temporal import PRESENT_TENSE, _parse_date
+    tr = results.get("temporal")
+    win = getattr(tr, "window", None)
+    if not win or all(PRESENT_TENSE.search(t) for t, _ in tr.terms):
+        return evidence, "", False
+    a, b = win
+    human = lambda d: d.strftime("%b %d, %Y").replace(" 0", " ")  # noqa: E731
+    note = human(a) if a == b else f"{human(a)} to {human(b)}"
+    inside = lambda e: (d := _parse_date(e.date or "")) is None or a <= d <= b  # noqa: E731
+    if not any(e.date and _parse_date(e.date) and inside(e) for e in evidence):
+        return evidence, note, True
+    keep_adv = bool(verdict_lead(results.get("decision")))
+    return [e for e in evidence if inside(e) or (keep_adv and e.kind == "advisory")], note, False
+
+
 def present_answer(query: str, results: Dict, model_spec: Optional[str] = None,
                    window_note: str = "", per_kind: int = 4) -> PresentedAnswer:
     """`_present`, with a vendor gate before it and a leak scan after it.
@@ -1048,7 +1078,12 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
     an unavailable or failing model, and says which path produced the text so
     a demo never passes rule-based prose off as model output.
     """
-    evidence = collect_evidence(results, per_kind=per_kind)
+    evidence, scoped, none_inside = scope_to_window(collect_evidence(results, per_kind=per_kind), results)
+    window_note = scoped or window_note
+    prompt_window = window_note + (". No source below is dated inside it. Say so in one "
+                                   "sentence, then list the most recent sources as numbered "
+                                   "findings, each with its date and its citation"
+                                   if none_inside else "")
     spec = _resolve_spec(model_spec)
 
     if spec:
@@ -1057,7 +1092,7 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
             client = make_client(spec)
             if client.available():
                 live = results.get("live") or {}
-                prompt = build_cited_prompt(query, evidence, window_note,
+                prompt = build_cited_prompt(query, evidence, prompt_window,
                                             decision=results.get("decision"),
                                             live_kind=live.get("kind") if live.get("answer_only") else None)
                 note = "model returned an empty answer"
