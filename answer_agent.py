@@ -603,6 +603,8 @@ def collect_evidence(results: Dict, per_kind: int = 4) -> List[Evidence]:
             kind="web", title=_clean(w.get("title", ""), 160),
             detail=_clean(w.get("body") or w.get("text", ""), 400),
             url=w.get("url", ""), date=date,
+            # The vendor's own incident report, as opposed to the press about it.
+            source="incident" if w.get("first_party") else "",
         ))
 
     # One citation, one source. Two r/linux posts without a date were both
@@ -788,9 +790,47 @@ def _join(items: List[str]) -> str:
     return ", ".join(items[:-1]) + " and " + items[-1]
 
 
+def _focus(query: str) -> str:
+    """What the question asks about, for ordering sources: graph.asks, with a
+    safety question read as a version one."""
+    from graph import asks  # graph pulls in the eval harness; not at import time
+    from live_sources import _SAFETY
+    focus = asks(query)
+    # "Is it safe to update rust?" is a stance question the releases and the
+    # advisories answer, not four unrelated r/rust titles.
+    if focus not in ("cve", "date") and _SAFETY.search(query or ""):
+        focus = "version"
+    return focus
+
+
+_KIND_ORDER = {
+    "cve": ("answer", "advisory", "cve", "release", "community", "web"),
+    "version": ("answer", "release", "advisory", "cve", "community", "web"),
+    "date": ("answer", "release", "advisory", "cve", "community", "web"),
+}
+_DEFAULT_ORDER = ("answer", "web", "community", "release", "advisory", "cve")
+
+
+def order_for_question(evidence: List[Evidence], query: str) -> List[Evidence]:
+    """The sources in the order the question asks for them, as the fallback
+    paragraph orders its sections. llama3.1 answers from whatever is [S1]:
+    "What broke in September?" listed one Edge post before five September
+    Windows update pages, and the answer used only the post (3 of 3 runs;
+    pages first, 3 of 3 used them). The thread's top comment stays first.
+    Order within a kind is kept."""
+    rank = {k: i for i, k in enumerate(_KIND_ORDER.get(_focus(query), _DEFAULT_ORDER))}
+    return sorted(evidence, key=lambda e: rank.get(e.kind, len(rank)))
+
+
 def deterministic_paragraph(query: str, evidence: List[Evidence],
-                            window_note: str = "") -> str:
-    """Rule-composed prose with the same bracketed citations, no model needed."""
+                            window_note: str = "", headline: Optional[Dict] = None) -> str:
+    """Rule-composed prose with the same bracketed citations, no model needed.
+
+    The sources the question asked about come first (`graph.asks`): advisories
+    for a security question, releases for a version one, vendor pages and
+    community posts for the rest. One fixed order answered "Why is my pod in
+    CrashLoopBackOff?" with a list of releases (sweep 7, 2026-12-01).
+    """
     if not evidence:
         return ("Nothing in the release feeds, the CVE feed or the community "
                 "feed matched this question, so there is no grounded answer to "
@@ -821,14 +861,18 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
     # Only web pages: a live answer-only question, whose source is the answer.
     # Quoted, not counted -- "No release notes matched" was the whole answer
     # to "Is GitHub down?" over a status page that said what it was asked.
+    bare = lambda t: re.sub(r"\[/?untrusted[^\]]*\]", "", t)  # noqa: E731
+    pages = [f"{e.label.split(' - ')[0]} says “{_clean(bare(e.detail or e.title), 200)}” [{e.label}]."
+             for e in web[:3]]
     if web and len(web) == len(evidence):
-        bare = lambda t: re.sub(r"\[/?untrusted[^\]]*\]", "", t)  # noqa: E731
-        said = [f"{e.label.split(' - ')[0]} says “{_clean(bare(e.detail or e.title), 200)}” [{e.label}]."
-                for e in web[:3]]
-        return " ".join(said)
+        return " ".join(pages)
 
+    from graph import asks  # graph pulls in the eval harness; not at import time
+    focus = _focus(query)
     scope = f" for {window_note}" if window_note else ""
-    parts: List[str] = []
+    parts: List[str] = []       # releases
+    security: List[str] = []    # advisories, then community security posts
+    posts: List[str] = []       # community
 
     # Every count below cites every source it counts. "4 advisory record(s)
     # apply, led by X [one label]" was the answer/source mismatch of stored
@@ -836,6 +880,15 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
     def listed(rows: List[Evidence]) -> str:
         return _join([f"“{e.title}” [{e.label}]" for e in rows])
 
+    version = str((headline or {}).get("version") or "")
+    if version and asks(query) == "version":
+        # "Latest Chrome version?" listed five releases and never said which.
+        hit = next((e for e in rel if version in e.title), None)
+        cite = f" [{hit.label}]" if hit else f" ({headline['source']})" if headline.get("source") else ""
+        # Only "stable" reads as a channel: "the latest minor linux release".
+        channel = "stable " if headline.get("channel") == "stable" else ""
+        parts.append(f"The latest {channel}{headline.get('product') or ''} release is "
+                     f"v{version}{cite}.".replace("  ", " "))
     if sec:
         parts.append(
             f"{len(sec)} of the matching releases{scope} are classified as "
@@ -852,23 +905,23 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
         if rel[0].detail and not _BARE_URL.match(rel[0].detail):
             parts.append(f"The top result notes “{_clean(rel[0].detail, 160)}” "
                          f"[{rel[0].label}].")
-    else:
+    elif focus in ("version", "date") or not (pages or com):
         parts.append(f"No release notes matched this question{scope}.")
 
     if adv:
-        parts.append(f"On the security side, {len(adv)} advisory record(s) "
+        security.append(f"On the security side, {len(adv)} advisory record(s) "
                      f"apply: {listed(adv)}.")
     # Java's 2013 JRE entries were listed as applying to the newest Java while
     # the verdict (rightly) ignored them (sweep, 2026-11-23).
     if old:
-        parts.append(f"{len(old)} older advisory record(s), on CISA's exploited list for "
+        security.append(f"{len(old)} older advisory record(s), on CISA's exploited list for "
                      f"over a year, are history, not a reason to patch now: {listed(old)}.")
 
     if cve:
         # Deliberately a separate sentence and a separate count: a Reddit
         # thread and an NVD record are not the same kind of evidence, and one
         # number covering both overstates how much security reporting there is.
-        parts.append(f"Community security discussion adds {len(cve)} post(s): "
+        security.append(f"Community security discussion adds {len(cve)} post(s): "
                      f"{listed(cve)}.")
 
     if com:
@@ -881,10 +934,16 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
         # title-keyword label ("fixed" matches "fix"), not a reaction (rust,
         # sweep 5, 2026-11-25).
         mood = f" ({len(neg)} tagged negative by the source feed)" if neg else ""
-        parts.append(f"Community coverage adds {len(com)} post(s){mood}: "
+        posts.append(f"Community coverage adds {len(com)} post(s){mood}: "
                      f"{listed(com)}.")
 
-    return " ".join(parts)
+    if focus == "cve":
+        order = security + parts + posts + pages
+    elif focus in ("version", "date"):
+        order = parts + security + posts + pages
+    else:
+        order = pages + posts + parts + security
+    return " ".join(order)
 
 
 # ── Entry point ──────────────────────────────────────────────────────────
@@ -1079,6 +1138,7 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
     a demo never passes rule-based prose off as model output.
     """
     evidence, scoped, none_inside = scope_to_window(collect_evidence(results, per_kind=per_kind), results)
+    evidence = order_for_question(evidence, query)
     window_note = scoped or window_note
     prompt_window = window_note + (". No source below is dated inside it. Say so in one "
                                    "sentence, then list the most recent sources as numbered "
@@ -1140,5 +1200,5 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
         note = "no presenter model configured or reachable"
 
     return PresentedAnswer(
-        deterministic_paragraph(query, evidence, window_note),
+        deterministic_paragraph(query, evidence, window_note, results.get("headline")),
         "rule-based", note=note, evidence=evidence)
