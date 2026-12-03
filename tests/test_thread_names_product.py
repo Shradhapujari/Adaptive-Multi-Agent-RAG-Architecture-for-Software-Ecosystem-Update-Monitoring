@@ -44,3 +44,32 @@ def test_name_is_a_whole_word(monkeypatch):
 def test_no_product_no_gate(monkeypatch):
     _feed(monkeypatch, [SUPERTUX])
     assert yesno.find_thread(Q, must_mention=["security"]) is not None
+
+
+FQ = "Did the latest Fedora 44 update delete your kernel and grub?"
+LINEAGE = {"title": "UPDATE: LineageOS 24 for PCs, update: Linux apps and Steam in Android windows",
+           "author_description": "Open Terminal, pick a distro (Debian, Ubuntu, Fedora, Arch and "
+                                 "others). The previous system stays in the GRUB menu. Kernel panics "
+                                 "and boot logs are saved.", "subreddit": "Android",
+           "comments": [{"body": "Why not?", "score": 12}]}
+
+
+def test_a_product_named_only_in_passing_in_another_subreddit_is_no_thread(monkeypatch):
+    """Demo sweep 7 (2026-12-01): r/Android's LineageOS post lists Fedora among
+    distros you can install, and its top comment "Why not?" was quoted as the
+    answer to a Fedora 44 kernel/grub question."""
+    _feed(monkeypatch, [LINEAGE])
+    assert yesno.find_thread(FQ, must_mention=["kernel"], must_name=["fedora"]) is None
+
+
+@pytest.mark.parametrize("row", [
+    # Named in the title.
+    {"title": "fedora update", "author_description": "Did it delete my kernel and grub?",
+     "subreddit": "linuxquestions", "comments": []},
+    # Named in the body of a post in the product's own subreddit.
+    {"title": "Facing issues after updating", "author_description": "Fedora 44 lost its kernel "
+     "entry in grub.", "subreddit": "Fedora", "comments": []},
+])
+def test_a_thread_about_the_product_is_kept(monkeypatch, row):
+    _feed(monkeypatch, [row])
+    assert yesno.find_thread(FQ, must_mention=["kernel"], must_name=["fedora"]) is not None
