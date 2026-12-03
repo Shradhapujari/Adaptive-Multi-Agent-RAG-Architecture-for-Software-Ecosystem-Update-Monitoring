@@ -141,6 +141,23 @@ def package_ref(query: str) -> Optional[Tuple[str, Optional[str], Optional[str]]
     return name, _ecosystem(query), v.group(1) if v else None
 
 
+def catalog_package(query: str, vendors: Sequence[str] = ()) -> bool:
+    """Is this a safety question about a catalog product at a version, which
+    may also be a PyPI or npm package?
+
+    kind() keeps a catalog product on its feeds, which is right for "Is
+    Firefox 128.0 safe?". A library's feeds are often empty, though: lodash's
+    last release is from 2021 and its CVEs are older than the CVE window, so
+    "Is lodash 4.17.20 safe?" read "I cannot find that information" while OSV
+    lists four fixed advisories (2026-12-03). The app asks OSV beside the
+    feeds. package_safety checks only registries that released the asked
+    version, so a browser version that no registry has adds nothing.
+    """
+    q = query or ""
+    ref = package_ref(q) if _SAFETY.search(q) else None
+    return bool(ref and ref[2] and ref[0] in {v.lower() for v in vendors})
+
+
 def answer_only(kind_: Optional[str], query: str) -> bool:
     """Does the live answer stand in for the verdict? Package safety decides
     this from its own result (no OSV verdict row -> no verdict)."""
