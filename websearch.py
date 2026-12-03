@@ -172,7 +172,13 @@ VENDOR_DOMAINS = {
     "debian": ("debian.org",), "openssl": ("openssl.org",),
     "postgresql": ("postgresql.org",), "kubernetes": ("kubernetes.io",),
     "docker": ("docs.docker.com",), "android": ("source.android.com",),
+    "rust": ("rust-lang.org",),
 }
+# How, why and what-changed questions: the vendor's site is searched for the
+# question itself, and the pages keep the search's own order.
+# ponytail: three cue shapes; widen when a sweep shows an explanatory question missed.
+_EXPLAIN = re.compile(r"^\s*(?:how|why)\b|\bwhat(?:'s| is)? new\b|\bchang(?:e|es|ed)\b"
+                      r"|\bchangelog\b", re.I)
 ADVISORY_DOMAINS = ("nvd.nist.gov", "cisa.gov", "cve.org", "osv.dev")
 _HOST = re.compile(r"^https?://([^/]+)", re.I)
 # DuckDuckGo leads a snippet with the page date: "Oct 1, 2026 · The Stable ..."
@@ -220,6 +226,9 @@ def trusted(query: str, vendors, limit: int = MAX_RESULTS) -> Tuple[List[dict], 
     question: "what bugs were fixed recently" matches the boilerplate every
     Chrome post carries ("Many of our security bugs are detected using...")
     and returned posts from 2025; the month put October's bug list first.
+    A how/why/what-changed question is searched as asked instead: "What
+    changed in Python 3.13?" read the month's security posts, and "How do I
+    roll back a Docker image?" Docker's security announcements (sweep 7).
     ponytail: current month only; add last month if early-month runs come back thin.
     """
     from datetime import date as _date
@@ -229,7 +238,9 @@ def trusted(query: str, vendors, limit: int = MAX_RESULTS) -> Tuple[List[dict], 
     if not available():
         return [], {"backend": False, "n": 0, "used": False, "hosts": list(allowed)}
     month = _date.today().strftime("%B %Y")
-    searches = ([f"{named[0]} security fixes {month} site:{own[0]}"] if own else []) + [query]
+    explain = bool(_EXPLAIN.search(query or ""))
+    scoped = query if explain else f"{named[0]} security fixes {month}" if own else ""
+    searches = ([f"{scoped} site:{own[0]}"] if own else []) + [query]
     docs, seen, errs = [], set(), []
     for q in searches:
         hits, err = search(q, limit * 2)
@@ -247,7 +258,8 @@ def trusted(query: str, vendors, limit: int = MAX_RESULTS) -> Tuple[List[dict], 
                 doc.update(source="web_trusted", tier="Vendor / official web",
                            host=host, date=date, body=guardrail.scrub(body)[0])
                 docs.append(doc)
-    docs.sort(key=lambda d: d["date"], reverse=True)
+    if not explain:  # newest fixes first; an explanation keeps relevance order
+        docs.sort(key=lambda d: d["date"], reverse=True)
     docs = docs[:limit]
     # An error only when every search failed: one blocked search of two is
     # still an answer from the other.
