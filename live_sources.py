@@ -26,6 +26,7 @@ from typing import List, Optional, Sequence, Tuple
 
 import graph
 import intent
+import temporal
 import websearch
 
 KINDS = ("package_safety", "down_now", "incident", "eol", "compare", "compat", "howto",
@@ -274,21 +275,140 @@ def about_subject(query: str, docs: List[dict]) -> List[dict]:
             if subject in _SQUASH(" ".join(str(d.get(k, "")) for k in ("title", "text", "detail", "url")))]
 
 
-def _news(query: str, kind_: str = "incident"):
+def _news(query: str, kind_: str = "incident", timelimit: Optional[str] = "m"):
     subject = down_subject(query)
     keep = lambda docs: about_subject(query, docs)  # noqa: E731
-    hits, err = websearch.search(query, timelimit="m", news=True)
+    span = ", last month" if timelimit else ""
+    hits, err = websearch.search(query, timelimit=timelimit, news=True)
     docs = keep(_web_docs(hits, news=True))
     if docs:
-        return docs, _meta(kind_, "DuckDuckGo news, last month", docs, None, False)
-    hits2, err2 = websearch.search(query, timelimit="m")
+        return docs, _meta(kind_, f"DuckDuckGo news{span}", docs, None, False)
+    hits2, err2 = websearch.search(query, timelimit=timelimit)
     docs = keep(_web_docs(hits2, news=False))
     # An error only when nothing came back: a failed news search the text
     # search made up for isn't worth a "search failed" beside the results.
     if not docs and subject and (hits or hits2):
-        err2 = f"no news or web result in the last month names {subject}"
-    return docs, _meta(kind_, "DuckDuckGo, last month", docs,
+        within = " in the last month" if timelimit else ""
+        err2 = f"no news or web result{within} names {subject}"
+    return docs, _meta(kind_, f"DuckDuckGo{span}", docs,
                        None if docs else (err2 or err), False)
+
+
+# ───────────────────────────────────── first-party incident reports
+#
+# "What was the outage about?" has one party who knows: the vendor. Its status
+# history and post-incident report are a different class of evidence from the
+# press repeating them, so they are fetched first, marked `first_party`, and
+# shown ahead of the news. Still web text: screened and wrapped like the rest.
+FIRST_PARTY_TIER = "First-party incident report"
+HISTORY_MAX = 3      # the paragraph cites four web docs; leave room for the press
+GCP_HISTORY = "https://status.cloud.google.com/incidents.json"
+_GCP = ("google cloud", "gcp")
+# Where a vendor without a Statuspage host publishes its own account. Hosts
+# seen serving one (2026-12-03); a hit on any other host is press.
+# ponytail: a hand list, like websearch.VENDOR_DOMAINS; extend it as vendors
+# show up in questions.
+INCIDENT_DOMAINS = {
+    "microsoft": ("azure.status.microsoft", "techcommunity.microsoft.com"),
+    "azure": ("azure.status.microsoft", "techcommunity.microsoft.com"),
+    "aws": ("aws.amazon.com",),
+    "google cloud": ("status.cloud.google.com",), "gcp": ("status.cloud.google.com",),
+    "cloudflare": ("blog.cloudflare.com",),
+    "crowdstrike": ("crowdstrike.com",),
+}
+
+
+def incident_product(query: str) -> Optional[str]:
+    """The vendor with a known first-party incident source the question names."""
+    q = (query or "").lower()
+    return next((p for p in (*STATUS_HOSTS, *INCIDENT_DOMAINS)
+                 if re.search(rf"\b{re.escape(p)}\b", q)), None)
+
+
+def _statuspage_rows(data: dict):
+    """(title, body, url, started) per incident, as the API orders them: newest first."""
+    for i in data.get("incidents") or []:
+        ups = i.get("incident_updates") or []
+        # The postmortem says why, the resolution says what fixed it; then the rest.
+        rank = {"postmortem": 0, "resolved": 1}
+        said = " ".join(str(u.get("body") or "").strip()
+                        for u in sorted(ups, key=lambda u: rank.get(u.get("status"), 2)))
+        start, end = str(i.get("created_at") or ""), str(i.get("resolved_at") or "")
+        name = str(i.get("name") or "")
+        yield (name, f"{name} ({i.get('impact', 'unknown')} impact), {start[:16]} to "
+                     f"{end[:16] or 'unresolved'} UTC. {said}", str(i.get("shortlink") or ""), start)
+
+
+def _gcp_rows(data: list):
+    for i in data:
+        start, end = str(i.get("begin") or ""), str(i.get("end") or "")
+        desc = str(i.get("external_desc") or "")
+        report = str((i.get("most_recent_update") or {}).get("text") or "")
+        yield (desc, f"{desc} ({i.get('severity', 'unknown')} severity, {i.get('service_name', '')}), "
+                     f"{start[:16]} to {end[:16] or 'unresolved'} UTC. {report}",
+               f"https://status.cloud.google.com/{i.get('uri', '')}", start)
+
+
+def _history(product: Optional[str], res) -> Tuple[List[dict], str, Optional[str]]:
+    """(docs, source name, error) from the vendor's own incident history, cut
+    to the asked window when the question names one. ("", None) when the
+    vendor has no structured history to read."""
+    if product in STATUS_HOSTS:
+        host, name = STATUS_HOSTS[product], _STATUS_NAME[product]
+        data, err = _get_json(f"https://{host}/api/v2/incidents.json")
+        rows = _statuspage_rows(data) if isinstance(data, dict) else None
+    elif product in _GCP:
+        host, name = "status.cloud.google.com", "Google Cloud"
+        data, err = _get_json(GCP_HISTORY)
+        rows = _gcp_rows(data) if isinstance(data, list) else None
+    else:
+        return [], "", None
+    source = f"{name} status history"
+    if rows is None:
+        return [], source, f"{source}: {err or 'bad reply'}"
+    short, docs = host.removeprefix("www."), []
+    for title, body, url, start in rows:
+        day = start[:10]
+        # ponytail: an incident is placed by its start; one that began before
+        # the window and ran into it is missed.
+        if temporal.matches_window(day, res) is False:
+            continue
+        d = _doc({"title": title, "body": body, "url": url or f"https://{host}"},
+                 f"Status page - {short}" + (f", {day}" if day else ""), day, short)
+        if d:
+            docs.append(d)
+        if len(docs) == HISTORY_MAX:
+            break
+    return docs, source, None
+
+
+def _incident(query: str):
+    """The vendor's own account first, then the press. meta["first_party"]
+    counts the documents from the vendor; an unread history is an error, so
+    the reader can tell "the vendor said nothing" from "we could not ask"."""
+    product = incident_product(query)
+    res = temporal.resolve_temporal(query)
+    own, source, herr = _history(product, res)
+    # "Last month" finds nothing about July 2024.
+    old = res.window and (temporal.now().date() - res.window[0]).days > 31
+    press, meta = _news(query, "incident", None if old else "m")
+    mine = INCIDENT_DOMAINS.get(product, ())
+    if product in STATUS_HOSTS:
+        mine += (STATUS_HOSTS[product].removeprefix("www."),)
+    theirs = [d for d in press if websearch._on(d["host"], mine)]
+    docs = own + theirs + [d for d in press if d not in theirs]
+    for d in theirs:
+        # Found by a news search, but the vendor wrote it: "News - Microsoft"
+        # would read as press to the presenter and to the reader.
+        d["label"] = f"Vendor report - {d['host']}" + (f", {d['date']}" if d["date"] else "")
+    for d in own + theirs:
+        d.update(first_party=True, tier=FIRST_PARTY_TIER)
+    n = len(own) + len(theirs)
+    errors = [e for e in (herr, meta["error"]) if e]
+    meta.update(n=len(docs), first_party=n, resolved=n > 0,
+                source="; ".join(x for x in (source if own else "", meta["source"]) if x),
+                error="; ".join(errors) or None)
+    return docs, meta
 
 
 @lru_cache(maxsize=1)
@@ -396,7 +516,9 @@ def fetch(kind_: str, query: str) -> Tuple[List[dict], dict]:
     error, resolved (the product was found by name in a structured source)."""
     if kind_ == "down_now":
         return _down_now(query)
-    if kind_ in ("incident", "news"):
+    if kind_ == "incident":
+        return _incident(query)
+    if kind_ == "news":
         return _news(query, kind_)
     if kind_ == "eol":
         return _eol(query)

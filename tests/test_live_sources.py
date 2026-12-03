@@ -593,3 +593,110 @@ def test_status_page_is_dated_when_read_not_when_last_edited(monkeypatch):
         "incidents": [], "page": {"updated_at": "2026-03-11T07:34:53-07:00"}}, None)})
     docs, _ = L.fetch("down_now", "Is Stack Overflow down?")
     assert docs[0]["date"] == L._dt.date.today().isoformat()
+
+
+# ─────────────────────────────────────────────── first-party incident tier
+
+_GH_HISTORY = {"incidents": [
+    {"name": "Disruption with Actions", "impact": "major", "status": "resolved",
+     "created_at": "2026-11-20T10:00:00.000Z", "resolved_at": "2026-11-20T12:30:00.000Z",
+     "shortlink": "https://stspg.io/abc",
+     "incident_updates": [
+         {"status": "postmortem", "body": "A configuration change exhausted the runner pool."},
+         {"status": "resolved", "body": "This incident has been resolved."},
+         {"status": "investigating", "body": "We are investigating delays in Actions."}]},
+    {"name": "Pages degraded", "impact": "minor", "status": "resolved",
+     "created_at": "2026-10-05T08:00:00.000Z", "resolved_at": "2026-10-05T09:00:00.000Z",
+     "incident_updates": [{"status": "resolved", "body": "Pages builds have recovered."}]},
+]}
+_PRESS = {"title": "GitHub outage hits developers", "body": "b", "url": "https://n.com/a",
+          "date": "2026-11-20T13:00:00+00:00", "source": "N"}
+
+
+def test_incident_reads_the_status_history_before_the_press(monkeypatch):
+    _json_by_url(monkeypatch, {"githubstatus.com/api/v2/incidents.json": (_GH_HISTORY, None)})
+    _search_returns(monkeypatch, [_PRESS])
+    docs, meta = L.fetch("incident", "What was the GitHub outage about?")
+    first = docs[0]
+    assert first["first_party"] and first["tier"] == L.FIRST_PARTY_TIER
+    assert first["label"] == "Status page - githubstatus.com, 2026-11-20"
+    assert first["date"] == "2026-11-20" and first["url"] == "https://stspg.io/abc"
+    # The postmortem is what says why; it leads the body.
+    assert "exhausted the runner pool" in first["text"]
+    assert first["text"].startswith("[untrusted:community]")      # screened and wrapped like any web doc
+    assert not docs[-1].get("first_party") and docs[-1]["title"] == _PRESS["title"]
+    assert meta["resolved"] and meta["first_party"] == 2 and meta["error"] is None
+    assert meta["source"].startswith("GitHub status history")
+
+
+def test_incident_history_keeps_the_asked_window(monkeypatch):
+    monkeypatch.setenv("MARAG_NOW", "2026-12-03")
+    _json_by_url(monkeypatch, {"githubstatus.com": (_GH_HISTORY, None)})
+    _search_returns(monkeypatch, [])
+    docs, _ = L.fetch("incident", "What was the GitHub outage in October 2026 about?")
+    assert [d["title"] for d in docs if d.get("first_party")] == ["Pages degraded"]
+
+
+def test_unread_status_history_is_reported_not_silent(monkeypatch):
+    _json_by_url(monkeypatch, {"githubstatus.com": (None, "HTTP 503")})
+    _search_returns(monkeypatch, [_PRESS])
+    docs, meta = L.fetch("incident", "What was the GitHub outage about?")
+    assert docs and not any(d.get("first_party") for d in docs)
+    assert not meta["resolved"] and meta["first_party"] == 0
+    assert meta["error"] == "GitHub status history: HTTP 503"
+
+
+def test_vendor_post_incident_page_is_first_party_and_leads(monkeypatch):
+    _json_by_url(monkeypatch, {})
+    _search_returns(monkeypatch, [
+        {"title": "Microsoft outage: what we know", "body": "b", "url": "https://v.com/1",
+         "date": "2026-11-13T22:00:00+00:00", "source": "The Verge"},
+        {"title": "Post Incident Review", "body": "A latent bug in a gateway update.",
+         "url": "https://azure.status.microsoft/en-us/status/history/",
+         "date": "2026-11-12T00:00:00+00:00", "source": "Microsoft"}])
+    docs, meta = L.fetch("incident", "What was the Microsoft outage about?")
+    assert [bool(d.get("first_party")) for d in docs] == [True, False]
+    assert docs[0]["tier"] == L.FIRST_PARTY_TIER and docs[1].get("tier") != L.FIRST_PARTY_TIER
+    assert meta["first_party"] == 1 and meta["resolved"]
+    assert docs[0]["label"] == "Vendor report - azure.status.microsoft, 2026-11-12"
+    assert docs[1]["label"].startswith("News - The Verge")
+
+
+def test_another_vendors_page_is_not_first_party(monkeypatch):
+    # Cloudflare writing about a Microsoft outage is press, not the party.
+    _json_by_url(monkeypatch, {})
+    _search_returns(monkeypatch, [{"title": "Microsoft outage seen from our network", "body": "b",
+                                   "url": "https://blog.cloudflare.com/x", "date": "", "source": "Cloudflare"}])
+    docs, meta = L.fetch("incident", "What was the Microsoft outage about?")
+    assert not docs[0].get("first_party") and meta["first_party"] == 0 and not meta["resolved"]
+
+
+def test_google_cloud_history_shape(monkeypatch):
+    _json_by_url(monkeypatch, {"status.cloud.google.com/incidents.json": ([
+        {"external_desc": "Multiple services had issues in europe-west2.", "severity": "medium",
+         "begin": "2026-10-20T06:00:00+00:00", "end": "2026-10-20T12:08:00+00:00",
+         "uri": "incidents/Xs2X", "service_name": "Multiple Products",
+         "most_recent_update": {"text": "# Incident Report\nAn external power disruption hit one zone."}}], None)})
+    _search_returns(monkeypatch, [])
+    docs, meta = L.fetch("incident", "What caused the Google Cloud outage?")
+    assert docs[0]["first_party"] and docs[0]["url"] == "https://status.cloud.google.com/incidents/Xs2X"
+    assert docs[0]["label"] == "Status page - status.cloud.google.com, 2026-10-20"
+    assert "power disruption" in docs[0]["text"]
+
+
+def test_an_old_incident_is_not_searched_in_the_last_month(monkeypatch):
+    monkeypatch.setenv("MARAG_NOW", "2026-12-03")
+    seen = []
+    _json_by_url(monkeypatch, {})
+    _search_returns(monkeypatch, [], seen=seen)
+    L.fetch("incident", "What was the CrowdStrike outage in July 2024 about?")
+    assert seen and all(s["timelimit"] is None for s in seen)
+
+
+def test_first_party_evidence_is_typed_for_the_guard():
+    import answer_agent
+    ev = answer_agent.collect_evidence({"live": {"answer_only": True}, "web": [
+        {"title": "t", "text": "b", "url": "https://stspg.io/abc", "label": "Status page - x",
+         "first_party": True, "tier": L.FIRST_PARTY_TIER},
+        {"title": "u", "text": "b", "url": "https://n.com/a", "label": "News - N"}]})
+    assert [e.source for e in ev] == ["incident", ""]

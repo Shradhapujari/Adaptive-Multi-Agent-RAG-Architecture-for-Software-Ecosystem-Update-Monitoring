@@ -603,6 +603,8 @@ def collect_evidence(results: Dict, per_kind: int = 4) -> List[Evidence]:
             kind="web", title=_clean(w.get("title", ""), 160),
             detail=_clean(w.get("body") or w.get("text", ""), 400),
             url=w.get("url", ""), date=date,
+            # The vendor's own incident report, as opposed to the press about it.
+            source="incident" if w.get("first_party") else "",
         ))
 
     # One citation, one source. Two r/linux posts without a date were both
