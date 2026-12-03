@@ -788,6 +788,38 @@ def _join(items: List[str]) -> str:
     return ", ".join(items[:-1]) + " and " + items[-1]
 
 
+def _focus(query: str) -> str:
+    """What the question asks about, for ordering sources: graph.asks, with a
+    safety question read as a version one."""
+    from graph import asks  # graph pulls in the eval harness; not at import time
+    from live_sources import _SAFETY
+    focus = asks(query)
+    # "Is it safe to update rust?" is a stance question the releases and the
+    # advisories answer, not four unrelated r/rust titles.
+    if focus not in ("cve", "date") and _SAFETY.search(query or ""):
+        focus = "version"
+    return focus
+
+
+_KIND_ORDER = {
+    "cve": ("answer", "advisory", "cve", "release", "community", "web"),
+    "version": ("answer", "release", "advisory", "cve", "community", "web"),
+    "date": ("answer", "release", "advisory", "cve", "community", "web"),
+}
+_DEFAULT_ORDER = ("answer", "web", "community", "release", "advisory", "cve")
+
+
+def order_for_question(evidence: List[Evidence], query: str) -> List[Evidence]:
+    """The sources in the order the question asks for them, as the fallback
+    paragraph orders its sections. llama3.1 answers from whatever is [S1]:
+    "What broke in September?" listed one Edge post before five September
+    Windows update pages, and the answer used only the post (3 of 3 runs;
+    pages first, 3 of 3 used them). The thread's top comment stays first.
+    Order within a kind is kept."""
+    rank = {k: i for i, k in enumerate(_KIND_ORDER.get(_focus(query), _DEFAULT_ORDER))}
+    return sorted(evidence, key=lambda e: rank.get(e.kind, len(rank)))
+
+
 def deterministic_paragraph(query: str, evidence: List[Evidence],
                             window_note: str = "", headline: Optional[Dict] = None) -> str:
     """Rule-composed prose with the same bracketed citations, no model needed.
@@ -834,12 +866,7 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
         return " ".join(pages)
 
     from graph import asks  # graph pulls in the eval harness; not at import time
-    from live_sources import _SAFETY
-    focus = asks(query)
-    # "Is it safe to update rust?" is a stance question the releases and the
-    # advisories answer, not four unrelated r/rust titles.
-    if focus not in ("cve", "date") and _SAFETY.search(query or ""):
-        focus = "version"
+    focus = _focus(query)
     scope = f" for {window_note}" if window_note else ""
     parts: List[str] = []       # releases
     security: List[str] = []    # advisories, then community security posts
@@ -1109,6 +1136,7 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
     a demo never passes rule-based prose off as model output.
     """
     evidence, scoped, none_inside = scope_to_window(collect_evidence(results, per_kind=per_kind), results)
+    evidence = order_for_question(evidence, query)
     window_note = scoped or window_note
     prompt_window = window_note + (". No source below is dated inside it. Say so in one "
                                    "sentence, then list the most recent sources as numbered "
