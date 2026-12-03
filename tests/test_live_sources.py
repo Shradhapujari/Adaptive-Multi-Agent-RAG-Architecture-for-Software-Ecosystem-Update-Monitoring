@@ -700,3 +700,45 @@ def test_first_party_evidence_is_typed_for_the_guard():
          "first_party": True, "tier": L.FIRST_PARTY_TIER},
         {"title": "u", "text": "b", "url": "https://n.com/a", "label": "News - N"}]})
     assert [e.source for e in ev] == ["incident", ""]
+
+
+# ─────────────────────────────────────────── past-tense outage questions
+
+@pytest.mark.parametrize("q", [
+    "Why did AWS go down in October 2025?",
+    "Why was GitHub down in February 2018?",
+    "Why did Facebook go down in October 2021?",
+    "Why were Heroku apps down on June 10, 2025?",
+    "Why was the Cloudflare dashboard down on 2 November 2023?",
+    "Why did so many big websites go down on June 8, 2021?",
+    "Why did Cloudflare go down?",
+    "Why was Teams down in November 2026?",
+    # A failure at a named service, anchored in time, is an outage question.
+    "Why did Git operations fail on GitHub in November 2025?",
+    "Why did Azure AD authentication break on February 25, 2025?",
+    "Why did Cloudflare WARP fail on 12 June 2025?",
+    "What happened with CrowdStrike in July 2024?",
+])
+def test_past_tense_outage_questions_are_incidents(q):
+    assert L.kind(q) == "incident"
+
+
+@pytest.mark.parametrize("q,want", [
+    # An update that slowed or shut down the user's machine is a regression
+    # question: it keeps the feed path and its verdict.
+    ("Did Firefox 120 slow down my PC?", None),
+    ("Why did my laptop shut down after the Windows update?", None),
+    ("Did the 6.17 kernel break grub on Fedora?", None),
+    ("Why did Chrome crash after updating?", None),
+    # A present-tense failure is still a how-to, even at a status-page vendor.
+    ("How do I fix EACCES on npm install?", "howto"),
+    ("Why does npm install fail with EACCES?", "howto"),
+    # No time anchor: one user's failure, not an outage.
+    ("Why did my GitHub push fail?", None),
+    # "What happened" with no past date stays news.
+    ("What happened to Microsoft recently?", "news"),
+    # Is it down now is still the status page.
+    ("Is GitHub down?", "down_now"),
+])
+def test_outage_cues_leave_regression_and_howto_questions_alone(q, want):
+    assert L.kind(q) == want
