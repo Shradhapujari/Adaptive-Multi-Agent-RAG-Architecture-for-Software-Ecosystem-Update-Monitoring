@@ -67,6 +67,25 @@ _PKG_CUE = re.compile(r"\b(?:package|library|module|npm|pip|pypi)\b", _I)
 _SAFETY = re.compile(r"\b(?:safe|unsafe|vulnerab\w*|secure|malicious|compromised|backdoor\w*|cves?)\b", _I)
 _DOWN = re.compile(r"\b(?:is|are)\b.*\bdown\b|\bdown (?:right )?now\b|\bnot (?:working|loading)\b", _I)
 _INCIDENT = re.compile(r"\b(?:outages?|incidents?|went down|was down|disruptions?|downtime)\b", _I)
+# "Why did AWS go down?", "Why was GitHub down in 2018?": the past tense with
+# words between. Gated in _service_down.
+_WENT_DOWN = re.compile(r"\b(?:go|gone|went|was|were|been)\b[^.?!]{0,40}?\bdown\b", _I)
+# A phrasal "slow down" / "shutting down" is a machine after an update, not a
+# service outage: left to the feed path.
+_PHRASAL_DOWN = re.compile(r"\b(?:slow|shut|break|broke|back|turn|count|calm|cool|wind|scal|cut"
+                           r"|let|put|tone|narrow|track|hunt|pin|boil|close|lock)\w*\s+down\b", _I)
+# "my push", "our site": one user's problem, not the vendor's outage.
+_OWN = re.compile(r"\b(?:my|our|mine|i|i'm|we)\b", _I)
+# "Why did Git operations fail on GitHub in November 2025?": a past failure.
+# "What happened with CrowdStrike in July 2024?" needs the date right after the
+# name: "What happened to Microsoft's stock in 2024?" is not an outage.
+_PAST_FAILURE = re.compile(r"\b(?:did|was|were)\b[^.?!]*\b(?:fail\w*|break|broke|broken"
+                           r"|stop(?:ped)? working|crash\w*)\b"
+                           r"|\bwhat happened (?:with|to) (?:the )?[\w.]+(?: [\w.]+)? (?:in|on|during)\b", _I)
+# A stated date: a year or a month name. "recently" is not one: "What happened
+# to Microsoft recently?" is news. "may" counts only before a day or year.
+_STATED_DATE = re.compile(r"\b(?:19|20)\d\d\b|\bmay \d|\b(?:"
+                          + "|".join(m for m in temporal._MONTHS if m != "may") + r")\b", _I)
 _EOL = re.compile(r"\bend[- ]of[- ]life\b|\beol\b|\bstill supported\b|\bend of support\b"
                   r"|\bsupport(?:ed)? (?:until|ends?)\b", _I)
 _CHOOSE = re.compile(r"\bshould i (?:use|pick|choose|go with|learn)\b.*\bor\b"
@@ -139,6 +158,22 @@ def package_ref(query: str) -> Optional[Tuple[str, Optional[str], Optional[str]]
     return name, _ecosystem(query), v.group(1) if v else None
 
 
+def _service_failed(q: str) -> bool:
+    """A past failure at a service with its own incident source, at a stated
+    time, not the asker's own, with no update in the question (an update
+    keeps the verdict)."""
+    return bool(_PAST_FAILURE.search(q) and incident_product(q) and _STATED_DATE.search(q)
+                and not _UPDATE_CUE.search(q) and not _OWN.search(q))
+
+
+def _service_down(q: str) -> bool:
+    """A past "went down" at a known service or at a stated time. Not a
+    phrasal "slowing down", not the asker's own machine, no update."""
+    return bool(_WENT_DOWN.search(q) and (incident_product(q) or _STATED_DATE.search(q))
+                and not _PHRASAL_DOWN.search(q) and not _UPDATE_CUE.search(q)
+                and not _OWN.search(q))
+
+
 def answer_only(kind_: Optional[str], query: str) -> bool:
     """Does the live answer stand in for the verdict? Package safety decides
     this from its own result (no OSV verdict row -> no verdict)."""
@@ -157,7 +192,7 @@ def kind(query: str, vendors: Sequence[str] = ()) -> Optional[str]:
         return "package_safety"
     if _DOWN.search(q) and status_product(q):
         return "down_now"
-    if _INCIDENT.search(q) or _DOWN.search(q):
+    if _INCIDENT.search(q) or _DOWN.search(q) or _service_down(q) or _service_failed(q):
         return "incident"
     if _EOL.search(q):
         return "eol"
