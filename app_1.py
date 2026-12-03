@@ -56,6 +56,7 @@ import yesno
 import survey
 import results_view
 import monitor
+from eval_harness.benchmarks import extract_versions
 
 # ── PAGE CONFIG ──────────────────────────────────────────
 st.set_page_config(
@@ -2056,7 +2057,6 @@ def _console_log(query: str, results: dict, route: dict) -> str:
     return "\n".join(L)
 
 
-_VERSION_IN_Q = re.compile(r"\b\d+(?:\.\d+)+\b")
 _CVE_ID = re.compile(r"CVE-\d{4}-\d{4,}", re.I)
 
 
@@ -2078,7 +2078,9 @@ def _latest_release(rows: list, query: str, today=None) -> Optional[dict]:
     today = today or datetime.now().date()
     shipped = [r for r in rows if not r.get("is_cve") and vendor.is_release_record(r)
                and (d := monitor.parse_ymd(r.get("date"))) and d <= today]
-    named = set(_VERSION_IN_Q.findall(query or ""))
+    # decide's own reader: the app's pattern read "v1.92.0" as "92.0", so a
+    # named version with a "v" never matched its row (sweep 7, 2026-12-01).
+    named = set(extract_versions(query or "", multipart_only=True))
     if named:
         ver = lambda r: str(r.get("version") or "").lstrip("vV")  # noqa: E731
         shipped = [r for r in shipped
@@ -2088,6 +2090,37 @@ def _latest_release(rows: list, query: str, today=None) -> Optional[dict]:
         return None
     return max(pool, key=lambda r: (monitor.version_key(r.get("version")),
                                     monitor.parse_ymd(r.get("date"))))
+
+
+def _missing_version_note(results: dict, query: str) -> str:
+    """"None of the 3 rust release(s) retrieved is 1.92.0; they run from ..."
+    when the question names a version of its one product and no retrieved
+    release is that version, else "".
+
+    The feed keeps about a month per product, so an older version is simply
+    not there, and the answer never said so: "Did rust v1.92.0 ship?" got "The
+    release notes for rust v1.99.1 do not mention rust v1.92.0", "Is npm 10.2.0
+    safe to update?" got "The latest version of npm is 12.2.3" (sweep 7,
+    2026-12-01). One product only: in "Is Django 5 compatible with Python
+    3.9?" the 3.9 is Python's, and the rows are Django's. A live answer (EOL,
+    support) reads its own source, not these rows.
+    """
+    names = list(getattr(results.get("grounding"), "vendor_names", None) or [])
+    named = extract_versions(query or "", multipart_only=True)
+    if len(names) != 1 or not named or (results.get("live") or {}).get("answer_only"):
+        return ""
+    rows = sorted((r for r in results.get("releases") or []
+                   if str(r.get("product") or "").strip().lower() == names[0]
+                   and not r.get("is_cve") and vendor.is_release_record(r)),
+                  key=lambda r: monitor.version_key(r.get("version")))
+    if not rows or _latest_release(rows, query) is not None:
+        return ""
+    day = lambda r: monitor.parse_ymd(r.get("date")) or "undated"  # noqa: E731
+    lo, hi = rows[0], rows[-1]
+    span = (f"it is {lo['version']} ({day(lo)})" if len(rows) == 1 else
+            f"they run from {lo['version']} ({day(lo)}) to {hi['version']} ({day(hi)})")
+    return (f"None of the {len(rows)} {lo['product']} release(s) retrieved is "
+            f"{named[0]}; {span}.")
 
 
 # A question that asks for a fact -- "what bugs were fixed", "which versions" --
@@ -2125,7 +2158,17 @@ def _present_answer(query: str, results: dict, **kw):
     if (graph.asks(query) in ("version", "date")
             and not (results.get("live") or {}).get("answer_only")):
         results["headline"] = _headline_release(results, query)
-    return present_answer(query, results, **kw)
+    presented = present_answer(query, results, **kw)
+    note = _missing_version_note(results, query)
+    if note:
+        # After the verdict lead, which present_answer keeps first.
+        lead = answer_agent.verdict_lead(results.get("decision"))
+        text = presented.text
+        if lead and text.startswith(lead):
+            presented.text = f"{lead} {note} {text[len(lead):].lstrip()}".strip()
+        else:
+            presented.text = f"{note} {text}".strip()
+    return presented
 
 
 def _headline_release(results: dict, query: str) -> Optional[dict]:
@@ -2149,7 +2192,7 @@ def _headline_release(results: dict, query: str) -> Optional[dict]:
     # The feed tags every Chromium build "patch", so its highest version is a
     # beta/dev tag: v159.0.8147 was shown while stable was 157.0.8103.79
     # (live, 2026-11-19). A question naming a version keeps that row.
-    if not _VERSION_IN_Q.search(query or ""):
+    if not extract_versions(query or "", multipart_only=True):
         for name in wanted & _STABLE_CHANNEL.keys():
             stable = _stable_release(name, int(time.time() // 3600))
             if stable:
