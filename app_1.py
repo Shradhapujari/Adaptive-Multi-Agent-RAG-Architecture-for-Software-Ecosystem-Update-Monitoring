@@ -561,7 +561,7 @@ def terminal_sources(query: str, rewritten: str, already: list):
     """Every source the terminal retrieves from, in this app's pools.
 
     This app had three fetchers, all against releasetrain.io; the terminal has
-    twelve, including Google News, the CISA KEV catalogue and CIRCL. On "What
+    eleven, including Google News and the CISA KEV catalogue. On "What
     broke printing in the latest Windows update?" the two documents that
     answered it were Google News articles, so the app could not answer a
     question the terminal answered well -- and ranking cannot recover a
@@ -608,7 +608,7 @@ def terminal_sources(query: str, rewritten: str, already: list):
     pools, dropped = {}, []
     for pool, buckets in (("community", ("vendor_reddit", "gen_reddit", "gen_news")),
                           ("releases", ("vendor_releases", "gen_releases", "gen_llm")),
-                          ("cve", ("gen_cve", "gen_cisa", "gen_circl"))):
+                          ("cve", ("gen_cve", "gen_cisa"))):
         out = []
         for bucket in buckets:
             posts = src.get(bucket) or []
@@ -679,10 +679,9 @@ def _release_rows(docs: list) -> list:
 
 # Which evidence class each fetch agent's outage leaves unread. /api/v/ (the
 # Release Notes agent) carries the NVD advisory rows; the app's "CVE" feed is
-# Reddit. ponytail: CIRCL is Apple-only but blocks every product's `safe`;
-# key it by vendor if CIRCL outages ever cost a real answer.
+# Reddit.
 _UNCHECKED_BY_AGENT = {
-    "CISA KEV": {"cve"}, "CIRCL": {"cve"}, "Release Notes": {"cve"},
+    "CISA KEV": {"cve"}, "Release Notes": {"cve"},
     # An NVD outage, or a page crowded with other products (see the NVD loop
     # in run_pipeline), is an unread feed, not an empty one.
     "NVD": {"cve"}, "NVD (crowded)": {"cve"},
@@ -1196,7 +1195,7 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
                     except Exception as e:  # noqa: BLE001 -- recorded, not swallowed
                         _record_fetch_error("NVD", e)
         # Already fetched and screened in step 2. The app's own CVE feed is
-        # Reddit; these are the advisory catalogues (CISA KEV, CIRCL) the
+        # Reddit; these are the advisory catalogue (CISA KEV) the
         # terminal reads and this app had no fetcher for. Deduped on url as
         # step 3 does: the same KEV entry arriving twice made the verdict say
         # "10 advisory document(s)" over 8 distinct ones (2026-10-27).

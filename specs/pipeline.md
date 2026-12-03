@@ -27,7 +27,7 @@ changing one means editing this file in the same commit.
   │                                                             │
   │  ── STEP 3  source fan-out, run for BOTH phrasings ──       │
   │      for s in [q', q]:            ◄── DEFECT 1 FIXED HERE   │
-  │          releases, apple RSS, CISA KEV, CIRCL, CVE,         │
+  │          releases, apple RSS, CISA KEV, CVE,                │
   │          LLM feed (gated), reddit, google news              │
   │                                                             │
   │  ── tiering ──                                              │

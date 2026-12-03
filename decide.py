@@ -65,7 +65,7 @@ COLLAPSE = {"patch_urgently": "act", "update_with_caveat": "act", "safe": "act",
 # Source classes, by what a document can be evidence *of*. Mirrors TIER1/TIER2
 # in multiagent_rag_v3 but split one level finer: an advisory and a release
 # note are both tier 1 and carry different obligations.
-ADVISORY = frozenset({"cisa_kev", "circl_cve", "nvd", "cve"})
+ADVISORY = frozenset({"cisa_kev", "nvd", "cve"})
 RELEASE = frozenset({"vendor_releases", "releases", "llm_releases", "apple_rss"})
 COMMUNITY = frozenset({"vendor_reddit", "reddit_live", "reddit_search",
                        "google_news", "news_feeds", "github", "local"})
