@@ -324,17 +324,21 @@ FIRST_PARTY_TIER = "First-party incident report"
 HISTORY_MAX = 3      # the paragraph cites four web docs; leave room for the press
 GCP_HISTORY = "https://status.cloud.google.com/incidents.json"
 _GCP = ("google cloud", "gcp")
-# Where a vendor without a Statuspage host publishes its own account. Hosts
-# seen serving one (2026-12-03); a hit on any other host is press.
+# Where a vendor publishes its own account, besides a Statuspage host. A
+# "host/path" entry counts only that path: aws.amazon.com also carries
+# customer posts, so only its post-event summaries (/message/) are the
+# vendor's. Hosts seen serving one (2026-12-03); any other host is press.
 # ponytail: a hand list, like websearch.VENDOR_DOMAINS; extend it as vendors
 # show up in questions.
 INCIDENT_DOMAINS = {
-    "microsoft": ("azure.status.microsoft", "techcommunity.microsoft.com"),
-    "azure": ("azure.status.microsoft", "techcommunity.microsoft.com"),
-    "aws": ("aws.amazon.com",),
+    "microsoft": ("azure.status.microsoft",), "azure": ("azure.status.microsoft",),
+    "aws": ("aws.amazon.com/message",),
     "google cloud": ("status.cloud.google.com",), "gcp": ("status.cloud.google.com",),
     "cloudflare": ("blog.cloudflare.com",),
     "crowdstrike": ("crowdstrike.com",),
+    "github": ("github.blog", "blog.github.com"),
+    "discord": ("discord.com/blog",),
+    "atlassian": ("atlassian.com/engineering",),
 }
 
 
@@ -345,28 +349,48 @@ def incident_product(query: str) -> Optional[str]:
                  if re.search(rf"\b{re.escape(p)}\b", q)), None)
 
 
-def _statuspage_rows(data: dict):
-    """(title, body, url, started) per incident, as the API orders them: newest first."""
-    for i in data.get("incidents") or []:
-        ups = i.get("incident_updates") or []
+def _vendor_page(d: dict, mine: Sequence[str]) -> bool:
+    """Did the vendor write this hit? Its host, or its host and path."""
+    from urllib.parse import urlparse
+    path = urlparse(d.get("url", "")).path
+    for m in mine:
+        host, _, prefix = m.partition("/")
+        if websearch._on(d["host"], (host,)) and path.startswith("/" + prefix):
+            return True
+    return False
+
+
+def _statuspage_rows(data: dict, host: str = ""):
+    """(title, body, url, started) per incident."""
+    incidents = data.get("incidents")
+    for i in incidents if isinstance(incidents, list) else []:
+        if not isinstance(i, dict):
+            continue
+        ups = [u for u in i.get("incident_updates") or [] if isinstance(u, dict)]
         # The postmortem says why, the resolution says what fixed it; then the rest.
         rank = {"postmortem": 0, "resolved": 1}
         said = " ".join(str(u.get("body") or "").strip()
                         for u in sorted(ups, key=lambda u: rank.get(u.get("status"), 2)))
         start, end = str(i.get("created_at") or ""), str(i.get("resolved_at") or "")
         name = str(i.get("name") or "")
+        # A url per incident: citations are deduplicated by url.
+        url = str(i.get("shortlink") or (f"https://{host}/incidents/{i['id']}" if i.get("id") else ""))
         yield (name, f"{name} ({i.get('impact', 'unknown')} impact), {start[:16]} to "
-                     f"{end[:16] or 'unresolved'} UTC. {said}", str(i.get("shortlink") or ""), start)
+                     f"{end[:16] or 'unresolved'} UTC. {said}", url, start)
 
 
 def _gcp_rows(data: list):
     for i in data:
+        if not isinstance(i, dict):
+            continue
         start, end = str(i.get("begin") or ""), str(i.get("end") or "")
         desc = str(i.get("external_desc") or "")
-        report = str((i.get("most_recent_update") or {}).get("text") or "")
+        last = i.get("most_recent_update")
+        report = str(last.get("text") or "") if isinstance(last, dict) else ""
+        uri = i.get("uri") or (f"incidents/{i['id']}" if i.get("id") else "")
         yield (desc, f"{desc} ({i.get('severity', 'unknown')} severity, {i.get('service_name', '')}), "
                      f"{start[:16]} to {end[:16] or 'unresolved'} UTC. {report}",
-               f"https://status.cloud.google.com/{i.get('uri', '')}", start)
+               f"https://status.cloud.google.com/{uri}", start)
 
 
 def _history(product: Optional[str], res) -> Tuple[List[dict], str, Optional[str]]:
@@ -376,7 +400,7 @@ def _history(product: Optional[str], res) -> Tuple[List[dict], str, Optional[str
     if product in STATUS_HOSTS:
         host, name = STATUS_HOSTS[product], _STATUS_NAME[product]
         data, err = _get_json(f"https://{host}/api/v2/incidents.json")
-        rows = _statuspage_rows(data) if isinstance(data, dict) else None
+        rows = _statuspage_rows(data, host) if isinstance(data, dict) else None
     elif product in _GCP:
         host, name = "status.cloud.google.com", "Google Cloud"
         data, err = _get_json(GCP_HISTORY)
@@ -386,12 +410,15 @@ def _history(product: Optional[str], res) -> Tuple[List[dict], str, Optional[str
     source = f"{name} status history"
     if rows is None:
         return [], source, f"{source}: {err or 'bad reply'}"
-    short, docs = host.removeprefix("www."), []
-    for title, body, url, start in rows:
+    short, docs, oldest = host.removeprefix("www."), [], None
+    # Newest first whatever order the feed uses: HISTORY_MAX keeps the latest.
+    for title, body, url, start in sorted(rows, key=lambda r: r[3], reverse=True):
         day = start[:10]
-        # ponytail: an incident is placed by its start; one that began before
-        # the window and ran into it is missed.
-        if temporal.matches_window(day, res) is False:
+        parsed = temporal._parse_date(day) if day else None
+        oldest = parsed or oldest
+        # ponytail: an incident is placed by its UTC start day; one that began
+        # before the window and ran into it is missed.
+        if res.window and temporal.matches_window(day, res) is not True:
             continue
         d = _doc({"title": title, "body": body, "url": url or f"https://{host}"},
                  f"Status page - {short}" + (f", {day}" if day else ""), day, short)
@@ -399,6 +426,10 @@ def _history(product: Optional[str], res) -> Tuple[List[dict], str, Optional[str
             docs.append(d)
         if len(docs) == HISTORY_MAX:
             break
+    # The feeds hold only the latest incidents (Statuspage 50; Google Cloud
+    # about a year). An older window is "we could not ask", not "nothing".
+    if not docs and res.window and oldest and res.window[1] < oldest:
+        return [], source, f"{source} reaches back only to {oldest.isoformat()}"
     return docs, source, None
 
 
@@ -412,10 +443,13 @@ def _incident(query: str):
     # "Last month" finds nothing about July 2024.
     old = res.window and (temporal.now().date() - res.window[0]).days > 31
     press, meta = _news(query, "incident", None if old else "m")
+    # The search is cut to a month at most; the asked window is the history's
+    # cut. ponytail: an undated press hit is kept, as on every web search.
+    press = [d for d in press if temporal.matches_window(d.get("date", ""), res) is not False]
     mine = INCIDENT_DOMAINS.get(product, ())
     if product in STATUS_HOSTS:
         mine += (STATUS_HOSTS[product].removeprefix("www."),)
-    theirs = [d for d in press if websearch._on(d["host"], mine)]
+    theirs = [d for d in press if _vendor_page(d, mine)]
     docs = own + theirs + [d for d in press if d not in theirs]
     for d in theirs:
         # Found by a news search, but the vendor wrote it: "News - Microsoft"
@@ -424,7 +458,8 @@ def _incident(query: str):
     for d in own + theirs:
         d.update(first_party=True, tier=FIRST_PARTY_TIER)
     n = len(own) + len(theirs)
-    errors = [e for e in (herr, meta["error"]) if e]
+    # "No press names GitHub" beside the vendor's own report is noise.
+    errors = [e for e in (herr, None if own else meta["error"]) if e]
     meta.update(n=len(docs), first_party=n, resolved=n > 0,
                 source="; ".join(x for x in (source if own else "", meta["source"]) if x),
                 error="; ".join(errors) or None)
