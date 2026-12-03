@@ -215,10 +215,17 @@ _OWNER_CUT = re.compile(r"\b(?:on|for|by)\b", re.I)
 # A component built *for* the product, named after it: "MariaDB Connector/
 # Node.js", "the foo Node.js driver", "a WordPress plugin". The product token
 # is there, but another vendor owns the affected artifact. "Linux Foundation
-# Magma" and "the Linux builds of hMailServer" are the same shape.
+# Magma" and "the Linux builds of hMailServer" are the same shape. So is one
+# app built on it: "The Malcolm kiosk Flask application exposes ..." said
+# Patch now on "Is the flask package safe to use?" (2026-12-02), and the
+# Android CNAs file third-party apps as "The Android application ...". The
+# singular only: "Spring applications that ... may be vulnerable" is Spring's
+# own advisory, every app on the framework exposed. Live NVD, 17 products,
+# 880 rows: 10 change owner, all third-party apps.
 _COMPONENT_AFTER = re.compile(
     r"\s*(?:connectors?|drivers?|modules?|packages?|plugins?|extensions?|add-?ons?"
-    r"|sdks?|bindings?|wrappers?|adapters?|foundation|(?:builds?|installers?)\s+of)\b", re.I)
+    r"|sdks?|application|app|bindings?|wrappers?|adapters?|foundation"
+    r"|(?:builds?|installers?)\s+of)\b", re.I)
 
 # Hand-curated per-product exclusions (data/vendor_kb.json): names that appear
 # in a product's advisory subjects without the product owning the advisory.
