@@ -1011,6 +1011,10 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     if live_kind == "package_safety" and g.vendors:
         g = dataclasses.replace(g, vendors=[])
         results["grounding"] = g
+    # A catalog library asked about at a version asks OSV as well, and keeps
+    # its feeds and product scope (live_sources.catalog_package).
+    osv_too = (live_kind is None and web_fallback
+               and live_sources.catalog_package(query, g.vendor_names))
     results["live"] = None
     # A "did you mean" for a question that named no known product; shown to
     # the reader, never substituted into retrieval.
@@ -1395,15 +1399,19 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     # Package safety is the one live type allowed near the verdict, and only
     # through OSV advisories that have a fixed release and a CVE id
     # (live_sources.package_safety); it has to land before the gate runs.
-    if live_kind == "package_safety":
+    if live_kind == "package_safety" or osv_too:
         t0 = time.time()
         pkg = live_sources.package_safety(query)
         results["decision_advisories"] = (results.get("decision_advisories") or []) + pkg["verdict_docs"]
         results["web"] = (results.get("web") or []) + pkg["answer_docs"]
-        # No OSV verdict row: the feed pool is unscoped for a package the
-        # catalog doesn't know, so any verdict it reaches is noise -- and a
-        # "safe" from it would be a false green.
-        results["live"] = pkg["meta"] | {"answer_only": not pkg["verdict_docs"]}
+        if live_kind == "package_safety":
+            # No OSV verdict row: the feed pool is unscoped for a package the
+            # catalog doesn't know, so any verdict it reaches is noise -- and a
+            # "safe" from it would be a false green.
+            results["live"] = pkg["meta"] | {"answer_only": not pkg["verdict_docs"]}
+        elif pkg["meta"].get("resolved"):
+            # Beside the feeds, which stay scoped and keep their verdict.
+            results["live"] = pkg["meta"] | {"answer_only": False}
         results["timing"]["live"] = round(time.time() - t0, 2)
 
     # Step 6 — Decision Gate
