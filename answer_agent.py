@@ -144,6 +144,11 @@ CITATION_RULE = (
     "that fixes it when a source gives one. A bare CVE id or version number is "
     "not a finding. A [Vendor page …] source is the vendor's own release post: "
     "use it for what a release fixed.\n"
+    "When the question asks what broke or went wrong, list the problems the "
+    "sources report, one per line, each from the source that reports it, and "
+    "take them from as many different sources as report one (a crash, a "
+    "failure, a feature that stopped working). An update's KB number, build "
+    "number or count of fixes is not what broke.\n"
     "Shape \u2014 follow it exactly:\n"
     "The FIRST line is one sentence that answers the question directly and "
     "completely enough to stand alone. It is what a reader who stops after one "
@@ -809,6 +814,8 @@ _KIND_ORDER = {
     "date": ("answer", "release", "advisory", "cve", "community", "web"),
 }
 _DEFAULT_ORDER = ("answer", "web", "community", "release", "advisory", "cve")
+_PROBLEM_PAGE = re.compile(r"\b(?:problems?|known\s+issues?|broke\w*|crash\w*|fail\w*|"
+                           r"stopped\s+working|regressions?)\b", re.I)
 
 
 def order_for_question(evidence: List[Evidence], query: str) -> List[Evidence]:
@@ -817,9 +824,17 @@ def order_for_question(evidence: List[Evidence], query: str) -> List[Evidence]:
     "What broke in September?" listed one Edge post before five September
     Windows update pages, and the answer used only the post (3 of 3 runs;
     pages first, 3 of 3 used them). The thread's top comment stays first.
-    Order within a kind is kept."""
+    Order within a kind is kept, except that a break/crash question reads
+    the web pages reporting a problem first."""
+    from graph import _BREAK_WORDS
     rank = {k: i for i, k in enumerate(_KIND_ORDER.get(_focus(query), _DEFAULT_ORDER))}
-    return sorted(evidence, key=lambda e: rank.get(e.kind, len(rank)))
+    broke = bool(_BREAK_WORDS.search(query or ""))
+    # "What broke in September?" got a KB/build page and a fix-count roundup
+    # ahead of the page saying "AMD cards still crash", and answered from them.
+    # Within the web pages, one that reports a problem goes first.
+    return sorted(evidence, key=lambda e: (
+        rank.get(e.kind, len(rank)),
+        not (broke and e.kind == "web" and _PROBLEM_PAGE.search(f"{e.title} {e.detail}"))))
 
 
 def deterministic_paragraph(query: str, evidence: List[Evidence],
