@@ -314,9 +314,15 @@ def about_subject(query: str, docs: List[dict]) -> List[dict]:
             if subject in _SQUASH(" ".join(str(d.get(k, "")) for k in ("title", "text", "detail", "url")))]
 
 
-def _news(query: str, kind_: str = "incident", timelimit: Optional[str] = "m"):
+def _news(query: str, kind_: str = "incident", timelimit: Optional[str] = "m", window=None):
+    """`window` (a TemporalResolution) drops hits dated outside it before the
+    news-or-text choice: five December AWS stories made the text search for
+    "Why did AWS go down in October 2025?" never run (live, 2026-12-03).
+    ponytail: an undated hit is kept, as on every web search."""
     subject = down_subject(query)
-    keep = lambda docs: about_subject(query, docs)  # noqa: E731
+    keep = lambda docs: [d for d in about_subject(query, docs)  # noqa: E731
+                         if window is None
+                         or temporal.matches_window(d.get("date", ""), window) is not False]
     span = ", last month" if timelimit else ""
     hits, err = websearch.search(query, timelimit=timelimit, news=True)
     docs = keep(_web_docs(hits, news=True))
@@ -489,10 +495,8 @@ def _incident(query: str):
     own, source, herr = _history(product, res)
     # "Last month" finds nothing about July 2024.
     old = res.window and (temporal.now().date() - res.window[0]).days > 31
-    press, meta = _news(query, "incident", None if old else "m")
-    # The search is cut to a month at most; the asked window is the history's
-    # cut. ponytail: an undated press hit is kept, as on every web search.
-    press = [d for d in press if temporal.matches_window(d.get("date", ""), res) is not False]
+    # The search is cut to a month at most; the asked window is the history's cut.
+    press, meta = _news(query, "incident", None if old else "m", window=res)
     mine = INCIDENT_DOMAINS.get(product, ())
     if product in STATUS_HOSTS:
         mine += (STATUS_HOSTS[product].removeprefix("www."),)
