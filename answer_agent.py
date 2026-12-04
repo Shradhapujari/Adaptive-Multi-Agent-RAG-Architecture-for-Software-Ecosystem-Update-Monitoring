@@ -1119,8 +1119,9 @@ def present_answer(query: str, results: Dict, model_spec: Optional[str] = None,
     # is never shown the prompt at all. Same reason the leak scan is here.
     lead = verdict_lead(results.get("decision"))
     body = text[len(lead):] if lead and text.startswith(lead) else text
-    kept = (drop_verdict_denials(body, (results.get("decision") or {}).get("verdict"))
-            if guarded else body)
+    # Not behind the output switch: this is verdict consistency, not a guard,
+    # and it was on for every answer before the layers existed (#177).
+    kept = drop_verdict_denials(body, (results.get("decision") or {}).get("verdict"))
     notes = ["leak scan: " + ", ".join(hits)] if hits else []
     if left_out:
         notes.insert(0, f"left out {len(left_out)} source(s) carrying a credential")

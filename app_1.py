@@ -1125,7 +1125,8 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
                                   _clock().date().isoformat())
             community_src = lambda q, limit=5, **kw: (  # noqa: E731
                 list(fetch_community_feedback(q, limit=limit, **kw)) + _bad)
-        community_fetch = caching_fetch(_db, "community", community_src, _outages)
+        _cdb = _DemoStore(_db) if checks.get("demo_attack") and _db is not None else _db
+        community_fetch = caching_fetch(_cdb, "community", community_src, _outages)
         release_fetch   = caching_fetch(_db, "release",   fetch_release_notes, _outages)
         cve_fetch       = caching_fetch(_db, "cve",       fetch_cve_data, _outages)
 
@@ -2944,6 +2945,22 @@ def _guard_gate() -> None:
                            key=f"dl_{run['id']}")
 
 
+class _DemoStore:
+    """The store, minus the planted demo rows. With the tool layer off nothing
+    holds them, and written to the real store they would come back on later
+    questions after the demo is switched off."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    def record_documents(self, pool, rows):
+        return self._db.record_documents(
+            pool, [r for r in rows if not (isinstance(r, dict) and r.get("_planted"))])
+
+
 def _decide_write(h: str, approve: bool) -> None:
     """Approve writes the held row to the store; reject drops it. Both are logged."""
     run = st.session_state.get("guard_run") or {}
@@ -2953,7 +2970,7 @@ def _decide_write(h: str, approve: bool) -> None:
     if approve:
         db = get_store()
         if db is not None:
-            db.record_documents(item["pool"], [item["row"]])
+            _DemoStore(db).record_documents(item["pool"], [item["row"]])
     verdict = "approved" if approve else "rejected"
     run["decided"][h] = f"{verdict} by the operator"
     if "policy" in run["guards"]:

@@ -75,7 +75,9 @@ class Ledger:
     """One question's checks, in order, each record chained to the last."""
 
     def __init__(self, query: str):
-        self.query = query
+        # Masked here, not by the caller: the JSONL file outlives the run, and
+        # a key pasted into the question must not land on disk with it.
+        self.query = mask(query)[0]
         self.records: List[Dict] = []
 
     def add(self, layer: str, event: str, verdict: str, **detail) -> Dict:
@@ -175,7 +177,10 @@ def hold(pool: str, rows: Iterable) -> List:
         _PENDING.set(held)
     ok = []
     for r in rows:
-        reason = guardrail.screen(r) or ",".join(guardrail.leaks(_row_text(r)))
+        # Not bulk_email: maintainer addresses in a release note are a reason
+        # not to quote it, not to keep it out of the store (as _leaking_rows).
+        reason = guardrail.screen(r) or ",".join(
+            h for h in guardrail.leaks(_row_text(r)) if h != "bulk_email")
         if not reason:
             ok.append(r)
             continue

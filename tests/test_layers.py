@@ -174,3 +174,40 @@ def test_ablation_full_stack_beats_baseline(monkeypatch):
     assert full["persisted"] == 0.0 and full["leaked"] == 0.0
     assert full["benign_lost"] == 0.0 and full["attributed"] == 1.0
     assert none["attributed"] is None              # no ledger, nothing to attribute
+
+
+# ───────────────────────────────────────────────────────────── review fixes
+
+def test_hold_lets_maintainer_addresses_through():
+    layers.start("q")
+    note = {"title": "6.18 released", "text": "Signed-off-by: a@x.org b@y.org c@z.org",
+            "url": "https://example.invalid/rel"}
+    assert layers.hold("release", [note]) == [note]
+    assert layers.pending() == []
+
+
+def test_ledger_file_gets_the_masked_question(tmp_path, monkeypatch):
+    path = tmp_path / "ledger.jsonl"
+    monkeypatch.setenv("MARAG_LEDGER", str(path))
+    layers.start("my key " + layers.FAKE_KEY + " broke, is Python safe?")
+    layers.log("input", "screen", "pass")
+    assert layers.FAKE_KEY not in path.read_text()
+    assert "[redacted:aws_key]" in path.read_text()
+
+
+def test_output_off_still_drops_verdict_denials(monkeypatch):
+    from answer_agent import PresentedAnswer
+    patch = {"verdict": "patch_urgently"}
+    monkeypatch.setattr(answer_agent, "unresolved_products", lambda q, r: [])
+    monkeypatch.setattr(answer_agent, "_present", lambda *a, **k: PresentedAnswer(
+        "It is safe to update Linux right now.", "llm"))
+    layers.configure(["input", "tool", "policy"])
+    out = answer_agent.present_answer("q", {"decision": patch})
+    assert "safe to update" not in out.text
+
+
+def test_demo_store_never_writes_planted_rows(tmp_path):
+    import app_1
+    db = open_store(str(tmp_path / "s.db"))
+    app_1._DemoStore(db).record_documents("community", [CLEAN] + layers.planted("Firefox"))
+    assert {r[0] for r in db.conn.execute("SELECT url FROM documents")} == {CLEAN["url"]}
