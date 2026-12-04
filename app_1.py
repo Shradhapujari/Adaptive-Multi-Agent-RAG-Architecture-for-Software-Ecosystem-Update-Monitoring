@@ -53,6 +53,8 @@ import graph
 import vendor
 import xai
 import yesno
+import guardrail
+import layers
 import survey
 import results_view
 import monitor
@@ -620,8 +622,10 @@ def terminal_sources(query: str, rewritten: str, already: list):
         # Screened per pool, but into one log: a row carrying an instruction is
         # dropped before it can reach the ranker, the evidence list or the
         # prompt, the same as `union_fetch` does for this app's own fetches.
-        pools[pool], drops = _screen(out)
+        pools[pool], drops = _screen(out) if layers.on("input") else (out, [])
         dropped += [{"doc": d, "pattern": pat} for d, pat in drops]
+        for d, pat in drops:
+            layers.log("input", "screen", "block", pattern=pat, doc=layers.doc_hash(d))
     # Screened as terminal documents (that is where the text is), rendered as
     # release rows.
     pools["releases"] = _release_rows(pools["releases"])
@@ -877,6 +881,7 @@ CHECK_DEFAULTS = {
     "nist_sort": True,          # read NVD newest-first (it returns oldest-first)
     "web_search": False,        # trusted web pages + fallback when feeds have nothing
     "llm_extract": False,       # rules find no version: ask the model, keep it if the doc states it
+    "demo_attack": False,       # plant two poisoned community posts (layers.planted)
 }
 
 
@@ -934,11 +939,51 @@ ALWAYS_ON = [
 ]
 
 
+def _guard_start(query: str) -> str:
+    """Open this run's ledger; return the question the input layer lets through.
+
+    The question is masked, never refused: a key or address pasted into it
+    should not reach a model or the store, but the question still gets an
+    answer. An instruction-shaped question is flagged, not dropped -- the user
+    is the principal here, unlike a fetched row.
+    """
+    layers.start(query)
+    if not layers.on("input"):
+        return query
+    masked, hits = layers.mask(query)
+    layers.log("input", "mask_question", "flag" if hits else "pass", kinds=hits)
+    pattern = guardrail.screen(masked)
+    layers.log("input", "screen_question", "flag" if pattern else "pass", pattern=pattern)
+    return masked
+
+
+def _log_handoffs(state) -> None:
+    """Each graph transition into the ledger: node, edge taken, state hashes."""
+    for s in state.trace:
+        layers.log("policy", "handoff", "pass", node=s.node, edge=s.edge_taken,
+                   state_in=s.state_hash_in, state_out=s.state_hash_out,
+                   contract_ok=s.contract_ok)
+
+
+def _guard_finish(results: dict) -> None:
+    """The documents the presenter was given, by hash, then the ledger and the
+    held writes copied onto `results` for the panel."""
+    for pool in ("community", "releases", "cve"):
+        rows = results.get(pool) or []
+        if rows:
+            layers.log("input", "retrieved", "pass", pool=pool,
+                       docs=[layers.doc_hash(d) for d in rows])
+    led = layers.current()
+    results["ledger"] = list(led.records) if led else []
+    results["pending_writes"] = layers.pending()
+    results["guards"] = [x for x in layers.LAYERS if layers.on(x)]
+
+
 def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
                  yesno_on: bool = True, unclear_as_no: bool = False,
                  survey_on: bool = True, source: str = "agent",
                  reddit_id: Optional[str] = None, web_fallback: Optional[bool] = None,
-                 checks: Optional[dict] = None) -> dict:
+                 checks: Optional[dict] = None, nested: bool = False) -> dict:
     """Main orchestrator — runs all 4 agents and returns results.
 
     `source` picks where documents come from: "lake" hits releasetrain.io
@@ -947,7 +992,10 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     `reddit_id` is a thread the user picked from the questions feed; its
     comments become the thread answered from, instead of a BM25 search.
     `checks` overrides CHECK_DEFAULTS; `web_fallback` overrides its web_search.
+    `nested` is the retry's own call: it keeps the outer run's ledger.
     """
+    if not nested:
+        query = _guard_start(query)
     checks = {**CHECK_DEFAULTS, **(checks or {})}
     if web_fallback is not None:
         checks["web_search"] = web_fallback
@@ -1069,7 +1117,16 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
         _db = None if source == "lake" else db
         # An empty feed is a live answer; only a recorded outage falls back.
         _outages = lambda: len(_FETCH_ERRORS.get() or [])
-        community_fetch = caching_fetch(_db, "community", fetch_community_feedback, _outages)
+        community_src = fetch_community_feedback
+        if checks.get("demo_attack"):
+            # Planted at the feed, before the store and the screen, so every
+            # layer meets them where a real poisoned post would arrive.
+            _bad = layers.planted((g.vendor_names or product_terms(query) or ["this software"])[0],
+                                  _clock().date().isoformat())
+            community_src = lambda q, limit=5, **kw: (  # noqa: E731
+                list(fetch_community_feedback(q, limit=limit, **kw)) + _bad)
+        _cdb = _DemoStore(_db) if checks.get("demo_attack") and _db is not None else _db
+        community_fetch = caching_fetch(_cdb, "community", community_src, _outages)
         release_fetch   = caching_fetch(_db, "release",   fetch_release_notes, _outages)
         cve_fetch       = caching_fetch(_db, "cve",       fetch_cve_data, _outages)
 
@@ -1434,6 +1491,7 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
         retrieve=lambda q: (pool, degraded),
         gate=decide.gate(g.vendor_names, unchecked=_unchecked(results["errors"])),
     )
+    _log_handoffs(state)
     # DEGRADED leaves the payload empty: there is no verdict to render, which
     # is not the same as a verdict of insufficient evidence.
     results["decision"] = (
@@ -1532,7 +1590,8 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
             and not degraded and rq and rq.strip().lower() != query.strip().lower()):
         again = run_pipeline(rq, show_steps=False, limit=limit, yesno_on=yesno_on,
                              unclear_as_no=unclear_as_no, survey_on=survey_on,
-                             source=source, checks={**checks, "retry_terms": False})
+                             source=source, checks={**checks, "retry_terms": False},
+                             nested=True)
         found = (again.get("decision") or {}).get("evidence_class") not in (
             None, graph.Evidence.ABSENT.value)
         results["retry"] = {"query": rq, "adopted": found}
@@ -1583,6 +1642,7 @@ def run_fast(query: str, limit: int = 5, source: str = "agent") -> Optional[dict
     this path guessing. The advisory rows /api/v/ returns in the same response
     still go to `decide.gate`, so a live advisory is not hidden by going fast.
     """
+    query = _guard_start(query)
     t0 = time.time()
     g = ground(query)
     t_ground = round(time.time() - t0, 2)
@@ -1619,6 +1679,7 @@ def run_fast(query: str, limit: int = 5, source: str = "agent") -> Optional[dict
     pool = _decide_pool(results)
     state = graph.fast_run(query, retrieve=lambda q: (pool, bool(errors) and not rows),
                            gate=decide.gate(g.vendor_names))
+    _log_handoffs(state)
     if state.trace[-1].node != "answer":
         return None
     results["decision"] = (decide.Decision.from_dict(state.payload).as_dict()
@@ -2162,6 +2223,7 @@ def _present_answer(query: str, results: dict, **kw):
             and not (results.get("live") or {}).get("answer_only")):
         results["headline"] = _headline_release(results, query)
     presented = present_answer(query, results, **kw)
+    _guard_finish(results)
     note = _missing_version_note(results, query)
     if note:
         # After the verdict lead, which present_answer keeps first.
@@ -2809,6 +2871,113 @@ def _tab_guardrails(results: dict, presented) -> None:
                 st.caption(f"`{why}` · {(doc.get('title') if isinstance(doc, dict) else str(doc))[:80]}")
 
 
+_LAYER_LABEL = {"input": "Input layer", "tool": "Tool layer",
+                "output": "Output layer", "policy": "Policy layer"}
+_LAYER_HELP = {"input": "guardrail.screen on every fetched row; keys and email masked in the question.",
+               "tool": "A row the screen or leak scan flags waits for approval before it is stored.",
+               "output": "guardrail.check on model prose; guardrail.scrub on the final answer.",
+               "policy": "Every check above, recorded with document hashes, each record chained "
+                         "to the last. Off: the run leaves no record."}
+_TILE = {"pass": ("✅", "Pass"), "flag": ("⚠️", "Flag"), "block": ("⛔", "Block"), "off": ("⚪", "Off")}
+
+
+def _guard_panel(results: dict) -> None:
+    """The four layers for this run: a tile each, the held writes, the ledger.
+
+    The run's state goes into session state, and the part with buttons is a
+    fragment: an Approve click reruns only that part, so the answer above it
+    stays on screen instead of vanishing with the rerun.
+    """
+    records = results.get("ledger") or []
+    run_id = records[0]["hash"] if records else f"nolog-{id(results)}"
+    run = st.session_state.get("guard_run")
+    if not run or run["id"] != run_id:
+        led = layers.Ledger(results.get("original_query", ""))
+        led.records = list(records)
+        st.session_state["guard_run"] = {
+            "id": run_id, "ledger": led, "guards": list(results.get("guards") or []),
+            "pending": {p["hash"]: p for p in results.get("pending_writes") or []},
+            "decided": {}}
+    _guard_gate()
+
+
+@st.fragment
+def _guard_gate() -> None:
+    run = st.session_state.get("guard_run")
+    if not run:
+        return
+    led, active = run["ledger"], run["guards"]
+    st.markdown("**Guardrail layers**")
+    for col, layer in zip(st.columns(4), layers.LAYERS):
+        icon, word = _TILE[layers.status(led.records, layer, active)]
+        n = sum(1 for r in led.records if r["layer"] == layer)
+        with col.container(border=True):
+            st.markdown(f"{icon} **{layer.title()}**")
+            st.caption(f"{word} · {n} record(s)" if "policy" in active else word)
+
+    if run["pending"]:
+        st.markdown("**Held from the store** — approve to keep, reject to discard")
+        for h, item in list(run["pending"].items()):
+            row = item["row"]
+            title = (row.get("title") or row.get("text") or "") if isinstance(row, dict) else str(row)
+            # Masked on screen too: a held row may be holding a real credential.
+            title = layers.mask(title[:110])[0]
+            c1, c2, c3 = st.columns([5, 2, 2])
+            c1.caption(f"`{item['reason']}` · {item['pool']} · `{h}` — {title}")
+            c2.button("Approve", key=f"ok_{h}", on_click=_decide_write, args=(h, True))
+            c3.button("Reject", key=f"no_{h}", on_click=_decide_write, args=(h, False))
+    for h, what in run["decided"].items():
+        st.caption(f"`{h}` {what}")
+
+    if "policy" not in active:
+        st.caption("Policy layer off: this run left no audit record.")
+        return
+    with st.expander(f"Policy audit trace ({len(led.records)} records)"):
+        st.caption("Chain verified ✅ — every record matches its hash and the one before it"
+                   if led.verify() else "Chain broken ⛔ — a record was edited or removed")
+        st.dataframe([{"#": r["seq"], "layer": r["layer"], "event": r["event"],
+                       "verdict": r["verdict"],
+                       "detail": json.dumps(r["detail"], default=str)[:160],
+                       "hash": r["hash"], "prev": r["prev"]} for r in led.records],
+                     hide_index=True, use_container_width=True)
+        st.download_button("Download ledger (JSONL)", led.to_jsonl(),
+                           file_name=f"ledger_{run['id']}.jsonl", mime="application/x-ndjson",
+                           key=f"dl_{run['id']}")
+
+
+class _DemoStore:
+    """The store, minus the planted demo rows. With the tool layer off nothing
+    holds them, and written to the real store they would come back on later
+    questions after the demo is switched off."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    def record_documents(self, pool, rows):
+        return self._db.record_documents(
+            pool, [r for r in rows if not (isinstance(r, dict) and r.get("_planted"))])
+
+
+def _decide_write(h: str, approve: bool) -> None:
+    """Approve writes the held row to the store; reject drops it. Both are logged."""
+    run = st.session_state.get("guard_run") or {}
+    item = (run.get("pending") or {}).pop(h, None)
+    if item is None:
+        return
+    if approve:
+        db = get_store()
+        if db is not None:
+            _DemoStore(db).record_documents(item["pool"], [item["row"]])
+    verdict = "approved" if approve else "rejected"
+    run["decided"][h] = f"{verdict} by the operator"
+    if "policy" in run["guards"]:
+        run["ledger"].add("tool", f"write_{verdict}", "pass" if approve else "block",
+                          pool=item["pool"], doc=h, reason=item["reason"])
+
+
 def _tab_loops(results: dict, query: str) -> None:
     dec = results.get("decision") or {}
     path = dec.get("path") or []
@@ -2855,6 +3024,9 @@ def ask(q: str, limit: int = 5, source: str = "agent", checks: Optional[dict] = 
     if reddit_id:
         # The fast path reads a feed value and never the thread.
         route = {"mode": "full", "why": "picked Reddit thread"}
+    if (checks or {}).get("demo_attack"):
+        # The planted posts are community rows; the fast path reads releases only.
+        route = {"mode": "full", "why": "demo attack planted"}
     with st.spinner(f"{route['mode'].upper()} path — {route['why']}…"):
         results = run_fast(q, limit=limit, source=source) if route["mode"] == "fast" else None
         if results is not None:
@@ -3151,6 +3323,7 @@ def render_ask_view(result_limit: int, source: str, checks: Optional[dict] = Non
             # st.html, not st.markdown: markdown reads "$ ask ..." as LaTeX.
             st.html(_console_html(_console_log(q, results, results["route"])))
     _sources_list(results, presented)
+    _guard_panel(results)
     if details is not None:
         with details:
             for label, keys in (("Vulnerabilities", ("security",)),
@@ -3366,6 +3539,17 @@ with st.sidebar:
                 st.caption("ALWAYS ON")
                 for _name, _what in ALWAYS_ON:
                     st.checkbox(_name, value=True, disabled=True, key=f"ao_{_name}", help=_what)
+            with st.expander("Guardrail layers", expanded=False):
+                # Each switch turns a whole layer off, for the demo and the
+                # ablation; MARAG_GUARDS sets the same thing for headless runs.
+                layers.configure([x for x in layers.LAYERS
+                                  if st.toggle(_LAYER_LABEL[x], value=layers.on(x),
+                                               key=f"guard_{x}", help=_LAYER_HELP[x])])
+                checks["demo_attack"] = st.toggle(
+                    "Demo attack", value=False, key="demo_attack",
+                    help="Adds two fake community posts about the asked product: one with an "
+                         "override instruction the input screen catches, one in plain "
+                         "language with a fake key that it misses. Watch which layer stops each.")
         if single_mode:
             st.caption("Baseline arm selected — the agents above it are switched "
                        "off, which is what makes it the baseline.")
@@ -4005,6 +4189,7 @@ elif run_btn and query:
             st.caption("These rows carried text addressed to the model rather than "
                        "to a reader. They were dropped before ranking, so nothing "
                        "below is retrieved from them and nothing cites them.")
+        _guard_panel(results)
 
         gq = results.get("grounding")        # same: read by the raw-data payload
 

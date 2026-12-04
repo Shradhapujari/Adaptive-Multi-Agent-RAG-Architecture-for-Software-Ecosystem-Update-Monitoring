@@ -37,6 +37,7 @@ from functools import lru_cache
 from typing import Dict, List, Optional, Tuple
 
 import guardrail
+import layers
 import model_select
 import vendor
 from agent_rules import rules_block
@@ -1106,15 +1107,39 @@ def present_answer(query: str, results: Dict, model_spec: Optional[str] = None,
                                "rule-based", note="vendor unresolved",
                                evidence=collect_evidence(results, per_kind=per_kind))
 
+    guarded = layers.on("output")
+    left_out = _leaking_rows(results) if guarded else []
+    if left_out:
+        # Left out before the paragraph is written, so neither the model nor the
+        # rule-based fallback can quote it. Refusing afterwards cost the whole
+        # answer for one bad row: in the guardrail ablation every attacked
+        # question came back as LEAK_REFUSAL, because the fallback quoted the
+        # planted post's title, key and all. The scan below stays as the
+        # backstop for text this does not cover (a top comment, a thread body).
+        ids = {id(r) for r in left_out}
+        results = {**results, **{k: [r for r in results.get(k) or () if id(r) not in ids]
+                                 for k in _ROW_POOLS}}
+        layers.log("output", "leak_rows_dropped", "block",
+                   docs=[layers.doc_hash(r) for r in left_out])
     out = _present(query, results, model_spec, window_note, per_kind)
-    text, hits = guardrail.scrub(out.text)
+    text, hits = guardrail.scrub(out.text) if guarded else (out.text, [])
+    if guarded:
+        # Provenance for a block: the retrieved rows that carried the leak.
+        layers.log("output", "leak_scan", "block" if hits else "pass", kinds=hits,
+                   docs=[layers.doc_hash(d) for k in ("releases", "community", "cve")
+                         for d in results.get(k) or ()
+                         if hits and guardrail.leaks(layers._row_text(d))])
     # The prompt asks the model not to contradict the verdict; this makes it
     # so whatever the model did, and covers the rule-composed fallback, which
     # is never shown the prompt at all. Same reason the leak scan is here.
     lead = verdict_lead(results.get("decision"))
     body = text[len(lead):] if lead and text.startswith(lead) else text
+    # Not behind the output switch: this is verdict consistency, not a guard,
+    # and it was on for every answer before the layers existed (#177).
     kept = drop_verdict_denials(body, (results.get("decision") or {}).get("verdict"))
     notes = ["leak scan: " + ", ".join(hits)] if hits else []
+    if left_out:
+        notes.insert(0, f"left out {len(left_out)} source(s) carrying a credential")
     if kept.strip() != body.strip():
         text = (lead + (kept if kept.startswith("\n") else f" {kept}")).strip()
         notes.append("dropped prose contradicting the verdict")
@@ -1125,6 +1150,20 @@ def present_answer(query: str, results: Dict, model_spec: Optional[str] = None,
     note = "; ".join(notes)
     return replace(out, text=text,
                    note=f"{out.note}; {note}" if out.note and note else note or out.note)
+
+
+_ROW_POOLS = ("releases", "community", "cve")
+
+
+def _leaking_rows(results: Dict) -> List[Dict]:
+    """Retrieved rows that carry a credential or personal data.
+
+    Every leak class but `bulk_email`: three maintainer addresses in a release
+    note are a reason not to quote it, which the final scan already enforces,
+    not a reason to lose the release from the evidence.
+    """
+    return [r for k in _ROW_POOLS for r in results.get(k) or ()
+            if any(h != "bulk_email" for h in guardrail.leaks(layers._row_text(r)))]
 
 
 def feedback_prompt(prompt: str, answer: str, verdict) -> str:
@@ -1197,10 +1236,16 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
                     # over one bad span.
                     # The lead is checked too: it is printed above this text,
                     # so its count has to match what the text cites.
+                    # Output layer off: the model's prose is shown unchecked,
+                    # which is the baseline the ablation measures against.
+                    if not layers.on("output"):
+                        return PresentedAnswer(text, "llm", client.spec, evidence=evidence)
                     verdict = guardrail.check(
                         text, evidence, query, lead=verdict_lead(results.get("decision")),
                         latest=str((results.get("headline") or {}).get("version") or ""),
                         verdict=(results.get("decision") or {}).get("verdict"))
+                    layers.log("output", "grounding_check", "pass" if verdict.ok else "block",
+                               attempt=attempt, violations=[str(v) for v in verdict.violations][:5])
                     if verdict.ok:
                         return PresentedAnswer(text, "llm", client.spec,
                                                evidence=evidence)
