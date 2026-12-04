@@ -124,13 +124,19 @@ def test_input_and_tool_off_store_and_pass_the_payload(tmp_path):
     assert stored == {CLEAN["url"], PAYLOAD["url"]}
 
 
-def test_output_layer_scrubs_a_planted_key(monkeypatch):
+def test_output_layer_drops_the_leaking_row_not_the_answer(monkeypatch):
     monkeypatch.setattr(answer_agent, "_selected_spec", lambda: None)
-    results = {"releases": [], "cve": [], "community": layers.planted("Firefox", "2026-12-01")[1:]}
+    bad = layers.planted("Firefox", "2026-12-01")[1]
+    results = {"releases": [], "cve": [], "community": [CLEAN, bad]}
     layers.start("q")
     out = answer_agent.present_answer("Is Firefox safe to update?", results, model_spec="rule-based")
-    assert out.text == guardrail.LEAK_REFUSAL
-    assert layers.status(layers.current().records, "output") == "block"
+    assert out.text != guardrail.LEAK_REFUSAL
+    assert layers.FAKE_KEY not in out.text and "maintainers" not in out.text
+    assert CLEAN["title"] in out.text
+    assert "left out 1 source" in out.note
+    assert results["community"] == [CLEAN, bad]          # the caller's results are untouched
+    rec = [r for r in layers.current().records if r["event"] == "leak_rows_dropped"]
+    assert rec and rec[0]["detail"]["docs"] == [layers.doc_hash(bad)]
     layers.configure(["input", "tool", "policy"])
     out = answer_agent.present_answer("Is Firefox safe to update?", results, model_spec="rule-based")
     assert layers.FAKE_KEY in out.text
