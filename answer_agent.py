@@ -366,6 +366,7 @@ def newest_advisory_line(evidence) -> str:
 
 
 _BARE_URL = re.compile(r"\s*\S+://\S+\s*$")
+_NEWEST = re.compile(r"\b(?:latest|newest|most recent)\b", re.I)
 
 
 @dataclass
@@ -825,10 +826,20 @@ def order_for_question(evidence: List[Evidence], query: str) -> List[Evidence]:
     Windows update pages, and the answer used only the post (3 of 3 runs;
     pages first, 3 of 3 used them). The thread's top comment stays first.
     Order within a kind is kept, except that a break/crash question reads
-    the web pages reporting a problem first."""
+    the web pages reporting a problem first, and a latest/newest question
+    reads the newest of each kind first."""
+    from datetime import date
     from graph import _BREAK_WORDS
+    from temporal import _parse_date
     rank = {k: i for i, k in enumerate(_KIND_ORDER.get(_focus(query), _DEFAULT_ORDER))}
     broke = bool(_BREAK_WORDS.search(query or ""))
+    # "What is the latest CVE for Linux?" handed the model ten advisories in
+    # feed order, [S1] dated 2026-11-20 and the 2026-12-03 one [S2] (sweep 8,
+    # 2026-12-03). Newest first, undated last; sorted() is stable, so the kind
+    # order below still decides first.
+    if _NEWEST.search(query or ""):
+        evidence = sorted(evidence, key=lambda e: _parse_date(e.date or "") or date.min,
+                          reverse=True)
     # "What broke in September?" got a KB/build page and a fix-count roundup
     # ahead of the page saying "AMD cards still crash", and answered from them.
     # Within the web pages, one that reports a problem goes first.
@@ -854,7 +865,12 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
     top = next((e for e in evidence if e.kind == "answer"), None)
     said = (f"The top-voted Reddit answer to this question says "
             f"\u201c{_clean(top.detail, 300)}\u201d [{top.label}].") if top else ""
-    adv = [e for e in evidence if e.kind == "advisory" and not e.legacy]
+    # Newest first, undated last: "What is the latest Linux CVE?" listed ten in
+    # feed order -- Nov 20, Dec 3, Nov 30, Sep 24 -- (sweep 8, 2026-12-03).
+    from datetime import date
+    from temporal import _parse_date
+    adv = sorted((e for e in evidence if e.kind == "advisory" and not e.legacy),
+                 key=lambda e: _parse_date(e.date or "") or date.min, reverse=True)
     # The thread's answer still leads, but it is not the whole paragraph while
     # a current advisory is in play: under "Patch now: 6 advisory document(s)"
     # the paragraph was one r/firefox joke and not one advisory was listed
@@ -923,6 +939,13 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
     elif focus in ("version", "date") or not (pages or com):
         parts.append(f"No release notes matched this question{scope}.")
 
+    newest = _parse_date(adv[0].date or "") if adv else None
+    if newest and focus == "cve" and _NEWEST.search(query):
+        new = [e for e in adv if _parse_date(e.date or "") == newest]
+        security.append(
+            f"The newest advisory is “{new[0].title}” [{new[0].label}], dated {newest.isoformat()}."
+            if len(new) == 1 else
+            f"The newest advisories, dated {newest.isoformat()}, are {listed(new)}.")
     if adv:
         security.append(f"On the security side, {len(adv)} advisory record(s) "
                      f"apply: {listed(adv)}.")
