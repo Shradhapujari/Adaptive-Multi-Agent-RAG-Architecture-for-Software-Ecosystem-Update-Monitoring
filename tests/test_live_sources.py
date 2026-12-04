@@ -182,6 +182,21 @@ def test_incident_falls_back_to_text_when_news_is_empty(monkeypatch):
     assert seen == [True, False] and docs[0]["label"] == "Web - w.org"
 
 
+def test_incident_falls_back_to_text_when_no_news_is_inside_the_window(monkeypatch):
+    # Live 2026-12-03: "Why did AWS go down in October 2025?" -- the news
+    # search returned five December 2026 AWS stories, all outside the window,
+    # so the text search with the actual post-mortems was never run.
+    def fake(q, limit=5, timelimit=None, news=False):
+        if news:
+            return [{"title": "AWS Trainium chips", "body": "AWS news", "url": "https://n.com/1",
+                     "date": "2026-12-03T00:00:00+00:00", "source": "N"}], None
+        return [{"title": "What Caused the AWS Outage", "body": "AWS DNS failure",
+                 "href": "https://builtin.com/aws"}], None
+    monkeypatch.setattr(websearch, "search", fake)
+    docs, _ = L.fetch("incident", "Why did AWS go down in October 2025?")
+    assert [d["label"] for d in docs] == ["Web - builtin.com"]
+
+
 PY = [{"cycle": "3.10", "eol": "2026-10-31", "latest": "3.10.19"},
       {"cycle": "3.9", "eol": "2025-10-31", "latest": "3.9.25"}]
 
@@ -632,7 +647,10 @@ def test_incident_reads_the_status_history_before_the_press(monkeypatch):
 def test_incident_history_keeps_the_asked_window(monkeypatch):
     monkeypatch.setenv("MARAG_NOW", "2026-12-03")
     _json_by_url(monkeypatch, {"githubstatus.com": (_GH_HISTORY, None)})
-    _search_returns(monkeypatch, [_PRESS])     # dated 20 November: outside the window
+    # Dated 20 November: outside the window. A news hit only -- a text search
+    # hit carries no date, so one would be kept.
+    monkeypatch.setattr(websearch, "search",
+                        lambda q, limit=5, timelimit=None, news=False: ([_PRESS] if news else [], None))
     docs, _ = L.fetch("incident", "What was the GitHub outage in October 2026 about?")
     assert [d["title"] for d in docs] == ["Pages degraded"]
 

@@ -57,6 +57,17 @@ def test_with_nothing_inside_the_window_all_stay_and_the_note_says_so():
     assert note == "Dec 2, 2026"   # a label: the instruction goes in the prompt only
 
 
+def test_undated_sources_alone_are_not_said_to_fall_outside_the_window():
+    # Demo sweep 8 (2026-12-03): "Why did AWS go down in October 2025?" had
+    # four on-topic web results, all undated, and the prompt said "No source
+    # below is dated inside it" -- so the model refused to answer.
+    tr = resolve_temporal("Why did AWS go down in October 2025?", now=TODAY)
+    web = [_ev("Web - builtin.com", ""), _ev("Web - cnn.com", "")]
+    kept, note, none_inside = A.scope_to_window(web, {"temporal": tr})
+    assert kept == web and not none_inside
+    assert note == "Oct 1, 2025 to Oct 31, 2025"
+
+
 def test_the_verdicts_advisories_stay_so_the_lead_count_still_holds():
     tr = resolve_temporal("Any critical Linux updates this month?", now=TODAY)
     ev = [_ev("Security Advisory - CVE-1", "2026-11-20", kind="advisory"),

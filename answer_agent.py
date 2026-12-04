@@ -1068,7 +1068,10 @@ def scope_to_window(evidence: List[Evidence], results: Dict) -> Tuple[List[Evide
     Nov 30 (demo sweep 7, 2026-12-01). When a dated source falls inside the
     window, dated ones outside it are left out; undated ones stay, since their
     date is unknown. When none falls inside, all stay and the note tells the
-    model to say so. The verdict's advisories always stay: the lead counts them.
+    model to say so -- unless no source is dated at all: then nothing is known
+    to be outside, and saying so made the model refuse four on-topic undated
+    web results ("Why did AWS go down in October 2025?", sweep 8, 2026-12-03).
+    The verdict's advisories always stay: the lead counts them.
     Present-tense words ("right now") set no range to keep to.
 
     Returns (evidence, window label, whether no dated source is inside). The
@@ -1084,7 +1087,7 @@ def scope_to_window(evidence: List[Evidence], results: Dict) -> Tuple[List[Evide
     note = human(a) if a == b else f"{human(a)} to {human(b)}"
     inside = lambda e: (d := _parse_date(e.date or "")) is None or a <= d <= b  # noqa: E731
     if not any(e.date and _parse_date(e.date) and inside(e) for e in evidence):
-        return evidence, note, True
+        return evidence, note, any(e.date and _parse_date(e.date) for e in evidence)
     keep_adv = bool(verdict_lead(results.get("decision")))
     return [e for e in evidence if inside(e) or (keep_adv and e.kind == "advisory")], note, False
 
