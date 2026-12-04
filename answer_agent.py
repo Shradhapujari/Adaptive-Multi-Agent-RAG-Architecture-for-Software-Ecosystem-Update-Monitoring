@@ -826,10 +826,20 @@ def order_for_question(evidence: List[Evidence], query: str) -> List[Evidence]:
     Windows update pages, and the answer used only the post (3 of 3 runs;
     pages first, 3 of 3 used them). The thread's top comment stays first.
     Order within a kind is kept, except that a break/crash question reads
-    the web pages reporting a problem first."""
+    the web pages reporting a problem first, and a latest/newest question
+    reads the newest of each kind first."""
+    from datetime import date
     from graph import _BREAK_WORDS
+    from temporal import _parse_date
     rank = {k: i for i, k in enumerate(_KIND_ORDER.get(_focus(query), _DEFAULT_ORDER))}
     broke = bool(_BREAK_WORDS.search(query or ""))
+    # "What is the latest CVE for Linux?" handed the model ten advisories in
+    # feed order, [S1] dated 2026-11-20 and the 2026-12-03 one [S2] (sweep 8,
+    # 2026-12-03). Newest first, undated last; sorted() is stable, so the kind
+    # order below still decides first.
+    if _NEWEST.search(query or ""):
+        evidence = sorted(evidence, key=lambda e: _parse_date(e.date or "") or date.min,
+                          reverse=True)
     # "What broke in September?" got a KB/build page and a fix-count roundup
     # ahead of the page saying "AMD cards still crash", and answered from them.
     # Within the web pages, one that reports a problem goes first.
