@@ -257,9 +257,11 @@ def test_a_vendorless_question_gets_only_on_subject_community_posts(empty_lake, 
     # catalog vendor was detected, so this question got the whole global feed.
     posts = [{"title": "Edge hijacked by organization", "subreddit": "MicrosoftEdge"},
              {"title": "CrowdStrike outage took down our fleet", "subreddit": "sysadmin"}]
+    # Reddit posts come from the Reddit half of the shared fetch only.
     monkeypatch.setattr(app_1, "terminal_sources",
-                        lambda *a, **k: ({"community": [dict(p) for p in posts],
-                                          "releases": [], "cve": []}, []))
+                        lambda *a, kinds=None, **k: (
+                            {"community": [] if kinds == app_1.SECURITY_KINDS
+                             else [dict(p) for p in posts], "releases": [], "cve": []}, []))
     q = "Any news on the CrowdStrike outage?"
     import grounding
     assert grounding.ground(q).vendors == []          # precondition: no catalog vendor
