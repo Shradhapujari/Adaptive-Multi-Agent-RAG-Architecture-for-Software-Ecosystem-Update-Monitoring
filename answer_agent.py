@@ -383,6 +383,7 @@ class Evidence:
     source: str = ""      # feed tag, e.g. cisa_kev -- the KEV column reads it
     severity: str = ""    # versionSeverity as the feed states it; never inferred
     legacy: bool = False  # a KEV entry added over a year ago (app_1._show_cve)
+    outside: bool = False  # an advisory dated outside the asked window (scope_to_window)
 
     def line(self, tag: str = "") -> str:
         """One source line for the prompt: the citation label, then the facts.
@@ -397,6 +398,8 @@ class Evidence:
             facts.append(f"dated {self.date}")
         if self.security:
             facts.append("SECURITY")
+        if self.outside:
+            facts.append("OUTSIDE the time frame asked about")
         if self.sentiment:
             # Not "positive sentiment": the app's community agent reads
             # /api/reddit/query/positive and thresholds that feed's own
@@ -854,7 +857,16 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
     top = next((e for e in evidence if e.kind == "answer"), None)
     said = (f"The top-voted Reddit answer to this question says "
             f"\u201c{_clean(top.detail, 300)}\u201d [{top.label}].") if top else ""
-    adv = [e for e in evidence if e.kind == "advisory" and not e.legacy]
+    adv = [e for e in evidence if e.kind == "advisory" and not e.legacy and not e.outside]
+    far = [e for e in evidence if e.kind == "advisory" and not e.legacy and e.outside]
+    where = window_note or "the time asked about"
+    far_cited = _join([f"\u201c{e.title}\u201d [{e.label}]" for e in far]) if far else ""
+    far_said = ("" if not far else
+                f"{len(far)} more advisory record(s) are dated outside {where}: {far_cited}." if adv else
+                # Not "No advisory record is dated inside": drop_verdict_denials
+                # reads "no advisory" as denying a Patch-now verdict and cuts it.
+                f"All {len(far)} advisory record(s) the feeds returned are dated "
+                f"outside {where}: {far_cited}.")
     # The thread's answer still leads, but it is not the whole paragraph while
     # a current advisory is in play: under "Patch now: 6 advisory document(s)"
     # the paragraph was one r/firefox joke and not one advisory was listed
@@ -862,9 +874,9 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
     # verdict line above counts; the rest of the pool would bury the answer.
     if top:
         if not adv:
-            return said
+            return f"{said} {far_said}".strip()
         return (f"{said} On the security side, {len(adv)} advisory record(s) apply: "
-                + _join([f"\u201c{e.title}\u201d [{e.label}]" for e in adv]) + ".")
+                + _join([f"\u201c{e.title}\u201d [{e.label}]" for e in adv]) + f". {far_said}").strip()
 
     rel = [e for e in evidence if e.kind == "release"]
     sec = [e for e in rel if e.security]
@@ -926,6 +938,8 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
     if adv:
         security.append(f"On the security side, {len(adv)} advisory record(s) "
                      f"apply: {listed(adv)}.")
+    if far:
+        security.append(far_said)
     # Java's 2013 JRE entries were listed as applying to the newest Java while
     # the verdict (rightly) ignored them (sweep, 2026-11-23).
     if old:
@@ -1072,6 +1086,10 @@ def scope_to_window(evidence: List[Evidence], results: Dict) -> Tuple[List[Evide
     window, dated ones outside it are left out; undated ones stay, since their
     date is unknown. When none falls inside, all stay and the note tells the
     model to say so. The verdict's advisories always stay: the lead counts them.
+    A dated advisory outside the window is marked `outside`, so the paragraph
+    says where it sits instead of listing it as an answer: "Any critical
+    Linux vulnerabilities this month?" got five KEV entries from Aug to Oct
+    and no word that none was from December (demo sweep 8, 2026-12-03).
     Present-tense words ("right now") set no range to keep to.
 
     Returns (evidence, window label, whether no dated source is inside). The
@@ -1086,10 +1104,11 @@ def scope_to_window(evidence: List[Evidence], results: Dict) -> Tuple[List[Evide
     human = lambda d: d.strftime("%b %d, %Y").replace(" 0", " ")  # noqa: E731
     note = human(a) if a == b else f"{human(a)} to {human(b)}"
     inside = lambda e: (d := _parse_date(e.date or "")) is None or a <= d <= b  # noqa: E731
+    mark = lambda e: replace(e, outside=True) if e.kind == "advisory" and not inside(e) else e  # noqa: E731
     if not any(e.date and _parse_date(e.date) and inside(e) for e in evidence):
-        return evidence, note, True
+        return [mark(e) for e in evidence], note, True
     keep_adv = bool(verdict_lead(results.get("decision")))
-    return [e for e in evidence if inside(e) or (keep_adv and e.kind == "advisory")], note, False
+    return [mark(e) for e in evidence if inside(e) or (keep_adv and e.kind == "advisory")], note, False
 
 
 def present_answer(query: str, results: Dict, model_spec: Optional[str] = None,
