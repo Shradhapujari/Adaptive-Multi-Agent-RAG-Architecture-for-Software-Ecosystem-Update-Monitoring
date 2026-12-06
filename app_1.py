@@ -1696,7 +1696,9 @@ def _compat_scope(results: dict, names: list) -> dict:
     for pool in ("community", "releases", "cve"):
         results[pool] = [d for d in results.get(pool) or [] if both(d)]
     return {"products": list(names), "latest": latest,
-            "both": sum(len(results[k]) for k in ("community", "releases", "cve"))}
+            "both": sum(len(results[k]) for k in ("community", "releases", "cve")),
+            # Release notes and advisories only: what a headline may stand on.
+            "verified": len(results["releases"]) + len(results["cve"])}
 
 
 def _step_ms(state) -> Dict[str, int]:
@@ -2528,6 +2530,28 @@ def _needs_live_note(query: str, live: bool) -> Optional[str]:
             "can't answer, so I haven't searched.")
 
 
+def _names_all(text: str, names: list) -> bool:
+    """Whether `text` names every product in `names` (catalog names or their
+    display spelling, whole words, any case)."""
+    def named(n: str) -> bool:
+        return any(re.search(rf"(?<![\w-]){re.escape(a)}(?![\w-])", text or "", re.I)
+                   for a in {n, vendor.pretty(n)})
+    return all(named(n) for n in names)
+
+
+def _compat_headline(line: str, cp: dict) -> str:
+    """The headline a compatibility answer may show, or "".
+
+    Only when a release note or advisory names both products, and the line
+    itself names both. "Does Docker work on macOS?" led live with a Reddit
+    comment about someone's "unsloth" container (2026-12-06): one community
+    post named both, the model quoted it, and it read as the answer. A
+    community post stays a source below; it never becomes the headline."""
+    if not line or not cp.get("verified"):
+        return ""
+    return line if _names_all(line, cp["products"]) else ""
+
+
 def _compat_caption(cp: dict) -> str:
     """"Compatibility question (Docker + macOS): 3 feed document(s) name both.
     No patch verdict. Latest: Docker v29.1.0, macOS v26.1." """
@@ -2590,8 +2614,15 @@ def _tab_short(results: dict, presented=None) -> None:
         cp = results.get("compat")
         if cp:
             names = " + ".join(vendor.pretty(n) for n in cp["products"])
-            st.markdown(f"### {line or 'See the sources below'}" if cp["both"]
-                        else f"### ⚪ No feed document covers {names} together")
+            head = _compat_headline(line, cp)
+            if head:
+                st.markdown(f"### {head}")
+            elif cp["both"]:
+                st.markdown(f"### ⚪ No release note or advisory covers {names} together")
+                st.caption("Community reports that mention both are listed in the sources; "
+                           "they are not checked, so they are not the answer.")
+            else:
+                st.markdown(f"### ⚪ No feed document covers {names} together")
             st.caption(_compat_caption(cp))
             return
         st.markdown(f"### {line or 'See the sources below'}")

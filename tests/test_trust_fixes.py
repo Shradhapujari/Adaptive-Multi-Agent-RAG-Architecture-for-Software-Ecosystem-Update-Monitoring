@@ -117,3 +117,36 @@ def test_agent_catches_name_the_rejection_and_what_the_retry_did():
     failed = answer_agent.PresentedAnswer("ok", "rule-based", rejections=["x"])
     assert any("did not fix" in x for x in app_1._agent_catches({}, failed))
     assert app_1._agent_catches({}, answer_agent.PresentedAnswer("ok", "llm")) == []
+
+
+# ── compatibility headline guardrail ─────────────────────────────────────
+_UNSLOTH = ('The top-voted Reddit answer to this question says "I just had the same issue. '
+            'Run this for the container and it will fix it - docker exec unsloth '
+            'unsloth-llama-update then docker restart unsloth"')
+
+
+def test_compat_scope_counts_release_notes_and_advisories_apart_from_posts():
+    res = {"community": [{"title": "Docker Desktop broken after macOS 26.1"}],
+           "releases": [_rel("29.0.0", product="docker") | {"notes": "Linux only."}],
+           "cve": []}
+    cp = app_1._compat_scope(res, ["docker", "macos"])
+    assert cp["both"] == 1 and cp["verified"] == 0
+
+
+def test_a_community_post_never_becomes_the_compat_headline():
+    # The live case (2026-12-06): one Reddit post named both, and its quote led.
+    cp = {"products": ["docker", "macos"], "latest": {}, "both": 1, "verified": 0}
+    assert app_1._compat_headline(_UNSLOTH + " on macOS", cp) == ""
+
+
+def test_a_compat_headline_must_name_both_products():
+    cp = {"products": ["docker", "macos"], "latest": {}, "both": 2, "verified": 1}
+    assert app_1._compat_headline(_UNSLOTH, cp) == ""
+    ok = "Docker Desktop 4.40 lists macOS 26 as supported in its release notes."
+    assert app_1._compat_headline(ok, cp) == ok
+    assert app_1._compat_headline("", cp) == ""
+
+
+def test_the_docker_starter_is_off_the_home_page():
+    assert "Does Docker work on macOS?" not in app_1.EXAMPLES
+    assert len(app_1.EXAMPLES) == len(set(app_1.EXAMPLES)) >= 4
