@@ -828,7 +828,7 @@ def _decide_pool(results: dict) -> list:
                 "date": d.get("date", ""),
                 # KEV's own vendor/product fields: decide attributes by these;
                 # author: decide counts problem reports by poster.
-                **{k: d[k] for k in ("kev_vendor", "kev_product", "legacy", "author")
+                **{k: d[k] for k in ("kev_vendor", "kev_product", "legacy", "unaffected", "author")
                    if d.get(k)},
             })
     return out
@@ -1537,6 +1537,9 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     # retry edge only fires when every feed came back empty -- which is the
     # one case where fetching again could change the answer.
     t0 = time.time()
+    if source != "store":   # a replay reads nothing live
+        _mark_unaffected(results["cve"] + (results.get("decision_advisories") or []),
+                         g.vendor_names, extract_versions(query, multipart_only=True))
     pool = _decide_pool(results)
     shown = sum(len(results.get(k) or []) for k in ("community", "releases", "cve"))
     # An empty pool is not a degraded fetch: the documents came back and were
@@ -2814,6 +2817,38 @@ def _is_stale_kev(r: dict) -> bool:
             _clock().date() - date.fromisoformat(str(r.get("date"))[:10])).days > _KEV_FRESH_DAYS
     except ValueError:
         return False
+
+
+_CVE_ID = re.compile(r"CVE-\d{4}-\d{4,}", re.I)
+
+
+def _mark_unaffected(rows: list, names, asked, lookups: int = 5) -> None:
+    """Tag advisories NVD files against other versions than the one asked.
+
+    "Is react 16.0.0 safe?" said Patch now on CVE-2025-55182: CISA's KEV row
+    names React Server Components and no version, and NVD lists facebook:react
+    19.0.0, 19.1.0, 19.1.1 and 19.2.0 only (2026-12-03). A row is tagged when
+    NVD lists the asked product and no entry covers any asked version; the
+    verdict then leaves it out (decide) and the paragraph says it does not
+    apply. NVD rows carry their own entries; others are looked up, at most
+    `lookups` of them. Unknown -- no entry for the product, no parse, a failed
+    lookup -- keeps the row counting."""
+    import nvd
+    if not asked or not names:
+        return
+    for r in rows:
+        cpe = r.get("cpe")
+        if cpe is None:
+            m = _CVE_ID.search(f"{r.get('cve_id') or ''} {r.get('url') or ''}")
+            if not m or lookups <= 0:
+                continue
+            lookups -= 1
+            cpe = nvd.lookup_cpes(m.group(0).upper())
+            if cpe is None:
+                continue
+        said = [nvd.affects(cpe, n, v) for n in names for v in asked]
+        if False in said and True not in said:
+            r["unaffected"] = ", ".join(asked)
 
 
 def _show_cve(rows: list, limit: int) -> list:

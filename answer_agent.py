@@ -383,6 +383,7 @@ class Evidence:
     source: str = ""      # feed tag, e.g. cisa_kev -- the KEV column reads it
     severity: str = ""    # versionSeverity as the feed states it; never inferred
     legacy: bool = False  # a KEV entry added over a year ago (app_1._show_cve)
+    unaffected: str = ""  # asked version(s) NVD does not list (app_1._mark_unaffected)
 
     def line(self, tag: str = "") -> str:
         """One source line for the prompt: the citation label, then the facts.
@@ -397,6 +398,8 @@ class Evidence:
             facts.append(f"dated {self.date}")
         if self.security:
             facts.append("SECURITY")
+        if self.unaffected:
+            facts.append(f"NVD lists other versions: does not affect {self.unaffected}")
         if self.sentiment:
             # Not "positive sentiment": the app's community agent reads
             # /api/reddit/query/positive and thresholds that feed's own
@@ -557,7 +560,7 @@ def collect_evidence(results: Dict, per_kind: int = 4) -> List[Evidence]:
             kind="advisory", title=title, detail=_clean(c.get("detail", "")),
             url=c.get("url", ""), date=date, security=True,
             source=c.get("source", ""), severity=str(c.get("versionSeverity") or ""),
-            legacy=bool(c.get("legacy")),
+            legacy=bool(c.get("legacy")), unaffected=str(c.get("unaffected") or ""),
         ))
 
     for c in [c for c in posts if not is_kev(c)][:per_kind]:
@@ -854,7 +857,7 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
     top = next((e for e in evidence if e.kind == "answer"), None)
     said = (f"The top-voted Reddit answer to this question says "
             f"\u201c{_clean(top.detail, 300)}\u201d [{top.label}].") if top else ""
-    adv = [e for e in evidence if e.kind == "advisory" and not e.legacy]
+    adv = [e for e in evidence if e.kind == "advisory" and not e.legacy and not e.unaffected]
     # The thread's answer still leads, but it is not the whole paragraph while
     # a current advisory is in play: under "Patch now: 6 advisory document(s)"
     # the paragraph was one r/firefox joke and not one advisory was listed
@@ -869,6 +872,7 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
     rel = [e for e in evidence if e.kind == "release"]
     sec = [e for e in rel if e.security]
     old = [e for e in evidence if e.kind == "advisory" and e.legacy]
+    other = [e for e in evidence if e.kind == "advisory" and e.unaffected and not e.legacy]
     cve = [e for e in evidence if e.kind == "cve"]
     com = [e for e in evidence if e.kind == "community"]
     web = [e for e in evidence if e.kind == "web"]
@@ -931,6 +935,9 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
     if old:
         security.append(f"{len(old)} older advisory record(s), on CISA's exploited list for "
                      f"over a year, are history, not a reason to patch now: {listed(old)}.")
+    if other:
+        security.append(f"{len(other)} advisory record(s) NVD files against other versions, "
+                     f"not {other[0].unaffected}, do not apply: {listed(other)}.")
 
     if cve:
         # Deliberately a separate sentence and a separate count: a Reddit
