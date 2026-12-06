@@ -178,3 +178,24 @@ def test_a_bound_on_another_branch_still_counts():
     t = "OpenSSL before 3.0.15, and 3.1.0 through 3.1.6, mishandle a QUIC frame."
     assert app_1._text_affects(t, "openssl", "3.1.6") is True
     assert app_1._text_affects(t, "openssl", "3.1.7") is False
+
+
+def test_the_project_name_vendor_kb_lists_reads_as_the_product(monkeypatch):
+    # "Is Python 3.14.0 safe?" said Patch now on a CVE reading "In CPython 3.13
+    # and earlier" (live, 2026-12-06); vendor_kb.json lists "cpython" as
+    # Python's project name.
+    monkeypatch.setattr(nvd, "lookup_cpes", lambda cve: (_ for _ in ()).throw(AssertionError("fetched")))
+    text = ("In CPython 3.13 and earlier, the tarfile module's data and tar extraction "
+            "filters are vulnerable to crafted archives.")
+    rows = [{**_nvd_text_row(text), "cve_id": "CVE-2026-82049"}]
+    app_1._mark_unaffected(rows, ["python"], ["3.14.0"])
+    assert rows[0]["unaffected"] == "3.14.0"
+    rows = [{**_nvd_text_row(text), "cve_id": "CVE-2026-82049"}]
+    app_1._mark_unaffected(rows, ["python"], ["3.13.5"])
+    assert "unaffected" not in rows[0]
+
+
+def test_an_inclusive_bound_covers_its_whole_line():
+    assert app_1._text_affects("In CPython 3.13 and earlier, ...", "cpython", "3.13.5") is True
+    assert app_1._text_affects("OpenSSL 3.0.0 through 3.1, ...", "openssl", "3.1.9") is True
+    assert app_1._text_affects("OpenSSL 3.0.0 through 3.1, ...", "openssl", "3.2.0") is False

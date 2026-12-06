@@ -2846,7 +2846,7 @@ def _text_affects(text: str, product: str, version: str):
     p = (r"(?<![\w.-])" + re.escape(product).replace(" ", r"\s+")
          + r"(?![\w-])\s+(?:versions?\s+)?")
     if not re.search(rf"\b(?:fixed|patched|resolved)\s+in\s+{p}{_VNUM}"
-                     rf"|{p}(?:(?:prior\s+to|before|through|up\s+to)\s+{_VNUM}|{_VNUM}{_UPTO})",
+                     rf"|{p}(?:(?:prior\s+to|before|through|up\s+to)\s+{_VNUM}|{_VNUM}(?:{_UPTO}|\s+through\s+{_VNUM}))",
                      text, re.I):
         return None
 
@@ -2857,11 +2857,22 @@ def _text_affects(text: str, product: str, version: str):
              + nums(rf"\b(?:prior\s+to|before)\s+(?:versions?\s+)?({_VLIST})"))
     upto = (nums(rf"({_VNUM}){_UPTO}")
             + nums(rf"\b(?:through|up\s+to(?:\s+and\s+including)?)\s+(?:versions?\s+)?({_VLIST})"))
+    def cut(x):  # "3.13 and earlier" is the whole 3.13 line: compare at its precision
+        return Version(".".join(version.split(".")[:len(x.split("."))]))
     try:
         v = Version(version)
-        return any(v < Version(f) for f in fixed) or any(v <= Version(x) for x in upto)
+        return any(v < Version(f) for f in fixed) or any(cut(x) <= Version(x) for x in upto)
     except InvalidVersion:
         return None
+
+
+def _text_said(text: str, name: str, version: str):
+    """`_text_affects` under the product's name and the project names
+    vendor_kb.json lists for it: "In CPython 3.13 and earlier" is a Python
+    bound. Any name saying affected wins."""
+    said = [_text_affects(text, n, version) for n in
+            (name, *decide.KB.get(name.lower(), {}).get("nvd_keywords", ()))]
+    return True if True in said else False if False in said else None
 
 
 def _mark_unaffected(rows: list, names, asked, lookups: int = 5) -> None:
@@ -2885,7 +2896,7 @@ def _mark_unaffected(rows: list, names, asked, lookups: int = 5) -> None:
     clear = lambda said: False in said and True not in said  # noqa: E731
     for r in rows:
         text = " ".join(str(r.get(k) or "") for k in ("title", "detail", "text"))
-        said = [_text_affects(text, n, v) for n, v in pairs]
+        said = [_text_said(text, n, v) for n, v in pairs]
         cpe = r.get("cpe")
         if cpe is None and not clear(said):
             m = _CVE_ID.search(f"{r.get('cve_id') or ''} {r.get('url') or ''}")
