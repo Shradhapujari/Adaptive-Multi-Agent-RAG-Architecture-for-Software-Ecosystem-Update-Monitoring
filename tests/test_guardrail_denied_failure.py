@@ -64,3 +64,42 @@ def test_the_failure_may_follow_in_a_later_line():
               "Authenticator app that prevented iPhone users from accessing their accounts "
               "[Community - entARABI, Tue, 01 De].")
     assert "denied_failure" in codes(answer, ev=[news])
+
+
+# Demo sweep 8 (2026-12-03): "Did anything break after the Tuesday patch?" got
+# "The Tuesday patch did not break anything. [Community - The Register, Wed, 11
+# No]" -- an all-clear from one title-only news item that says no such thing.
+# The run's pool was not saved; the title below stands in for it.
+REG = Evidence(label="Community - The Register, Wed, 11 No", kind="community",
+               title="Microsoft fixes dozens of flaws in November Patch Tuesday", detail="")
+TQ = "Did anything break after the Tuesday patch?"
+
+
+@pytest.mark.parametrize("answer", [
+    "The Tuesday patch did not break anything. [Community - The Register, Wed, 11 No]",
+    "1. The Tuesday patch did not break anything. [Community - The Register, Wed, 11 No]",
+    "No, the November update didn't break anything [Community - The Register, Wed, 11 No].",
+])
+def test_an_all_clear_no_source_states_fails(answer):
+    assert "unsourced_all_clear" in codes(answer, TQ, [REG])
+
+
+@pytest.mark.parametrize("answer,ev", [
+    # A source that itself says nothing broke grounds the all-clear.
+    ("The Tuesday patch did not break anything. [Community - The Register, Wed, 11 No]",
+     [Evidence(label="Community - The Register, Wed, 11 No", kind="community",
+               title="November Patch Tuesday didn't break anything, for once", detail="")]),
+    ("The Tuesday patch did not break anything. [Community - The Register, Wed, 11 No]",
+     [Evidence(label="Community - The Register, Wed, 11 No", kind="community",
+               title="Patch Tuesday", detail="No reports of breakage so far this month.")]),
+    # Saying the sources are silent is not an all-clear.
+    ("The sources do not report anything breaking after the Tuesday patch. "
+     "[Community - The Register, Wed, 11 No]", [REG]),
+])
+def test_a_sourced_all_clear_or_a_plain_gap_passes(answer, ev):
+    assert "unsourced_all_clear" not in codes(answer, TQ, ev)
+
+
+def test_a_partial_denial_with_the_failure_after_is_not_an_all_clear():
+    answer = "The update does not crash on every iPhone, but it crashes on iOS 27." + CITE
+    assert "unsourced_all_clear" not in codes(answer, "Does the Google Authenticator update crash?")

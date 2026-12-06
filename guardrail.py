@@ -77,6 +77,27 @@ def _denied_failure(text: str, question: str, haystack: str) -> List[str]:
     return out
 
 
+# "The Tuesday patch did not break anything. [Community - The Register]"
+# (demo sweep 8): the question's failure word denied, nothing reported after,
+# and the one cited item, a news title, said no such thing.
+def _unsourced_all_clear(text: str, question: str, haystack: str) -> List[str]:
+    """Failure words from the question the answer denies outright, where no source denies them."""
+    out = []
+    if question.strip():
+        haystack = re.sub(re.escape(question.strip()), " ", haystack, flags=re.I)
+    for m in _DENIED.finditer(text):
+        w = m.group(1)
+        if not (_FAILURE.fullmatch(w) and re.search(rf"\b{re.escape(w)}\b", question, re.I)):
+            continue
+        if _FAILURE.search(text[m.end():]):
+            continue   # a failure follows: a partial denial, or denied_failure's case
+        stem = re.escape(w[:5])   # break / breaks / breakage
+        if not re.search(rf"(?:\bnot|n't|\bno|\bnever|\bwithout|\bnothing)\W+(?:\w+\W+){{0,3}}{stem}",
+                         haystack, re.I):
+            out.append(w)
+    return out
+
+
 # "Firefox is crashing due to several security vulnerabilities fixed in version
 # 161" (demo sweep 7): a failure blamed on the advisories, and no source that
 # reports the failure names a vulnerability.
@@ -656,6 +677,11 @@ def check(answer: str, evidence: Sequence, question: str = "", lead: str = "",
             "denied_failure", f"the answer says it did not \u201c{word}\u201d, a word from the "
                               f"question that no source uses, then reports the failure the "
                               f"question asked about — answer yes and say what broke"))
+    for word in _unsourced_all_clear(text, question, haystack):
+        bad.append(Violation(
+            "unsourced_all_clear", f"the answer says it did not “{word}”, but no source "
+                                   f"says so — report what the sources say, or that they "
+                                   f"report no such problem"))
     if _unsourced_cause(text, haystack):
         bad.append(Violation(
             "unsourced_cause", "the answer blames the failure on a vulnerability, but no "
