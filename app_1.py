@@ -3242,7 +3242,6 @@ EXAMPLES = [
     "What bugs were fixed in Chrome recently?",
     "Any security vulnerabilities in Python?",
     "Latest Django release notes",
-    "Does Docker work on macOS?",
 ]
 
 
