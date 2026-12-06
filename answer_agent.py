@@ -399,7 +399,7 @@ class Evidence:
         if self.security:
             facts.append("SECURITY")
         if self.unaffected:
-            facts.append(f"NVD lists other versions: does not affect {self.unaffected}")
+            facts.append(f"about other versions: does not affect {self.unaffected}")
         if self.sentiment:
             # Not "positive sentiment": the app's community agent reads
             # /api/reddit/query/positive and thresholds that feed's own
@@ -936,7 +936,7 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
         security.append(f"{len(old)} older advisory record(s), on CISA's exploited list for "
                      f"over a year, are history, not a reason to patch now: {listed(old)}.")
     if other:
-        security.append(f"{len(other)} advisory record(s) NVD files against other versions, "
+        security.append(f"{len(other)} advisory record(s) about other versions, "
                      f"not {other[0].unaffected}, do not apply: {listed(other)}.")
 
     if cve:

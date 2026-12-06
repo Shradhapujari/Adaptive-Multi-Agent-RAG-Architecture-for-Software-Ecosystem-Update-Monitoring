@@ -113,3 +113,68 @@ def test_the_paragraph_names_it_as_not_applying():
     assert "record(s) apply:" not in text
     assert "16.0.0" in text and "[Security Advisory - CVE-2025-55182, 2025-12-05]" in text
     assert "not affect" in Evidence.line(ev[0])
+
+
+# The advisory's own text. "Is Firefox 161.0 safe?" said Patch now on five
+# November CVEs NVD had not analysed yet (no CPE entries), each reading "This
+# vulnerability was fixed in Firefox 161, ..." (live, 2026-12-06).
+FF = ("Sandbox escape due to use-after-free in the Audio/Video: cubeb component. This "
+      "vulnerability was fixed in Firefox 161, Firefox ESR 153.8, Thunderbird 161, and "
+      "Thunderbird 153.8.")
+
+
+def _nvd_text_row(text):
+    return {"title": "[NVD] CVE-2026-135501", "source": "nvd", "cve_id": "CVE-2026-135501",
+            "date": "2026-11-24", "detail": text[:300], "text": text, "cpe": []}
+
+
+def test_the_text_says_which_versions_a_fix_landed_in():
+    assert app_1._text_affects(FF, "firefox", "161.0") is False
+    assert app_1._text_affects(FF, "firefox", "162.1") is False
+    assert app_1._text_affects(FF, "firefox", "160.0.2") is True
+    # "Firefox ESR 153.8" is another product line, not a Firefox bound.
+    assert app_1._text_affects(FF, "firefox", "153.9") is True
+    assert app_1._text_affects(FF, "chrome", "161.0") is None
+    assert app_1._text_affects("Use after free in Google Chrome prior to 156.0.8078.47 allowed ...",
+                               "chrome", "156.0.8078.47") is False
+    assert app_1._text_affects("Use after free in Google Chrome prior to 156.0.8078.47 allowed ...",
+                               "chrome", "120.0.6099.109") is True
+    assert app_1._text_affects("Node.js 26.13.0 and earlier are affected.", "node.js", "26.13.1") is False
+    assert app_1._text_affects("Node.js 26.13.0 and earlier are affected.", "node.js", "26.13.0") is True
+
+
+def test_every_branch_named_in_a_fix_list_must_be_passed():
+    # Fixed on three branches: 3.1.2 is still affected (its fix is 3.1.7),
+    # so reading only the first number would be a false green.
+    t = "This issue was fixed in OpenSSL 3.0.15, 3.1.7 and 3.2.3."
+    assert app_1._text_affects(t, "openssl", "3.1.2") is True
+    assert app_1._text_affects(t, "openssl", "3.6.0") is False
+
+
+def test_a_fresh_cve_fixed_in_the_asked_version_is_marked_without_a_lookup(monkeypatch):
+    monkeypatch.setattr(nvd, "lookup_cpes", lambda cve: (_ for _ in ()).throw(AssertionError("fetched")))
+    rows = [_nvd_text_row(FF), {**_nvd_text_row(FF), "cpe": None, "source": "cisa_kev"}]
+    app_1._mark_unaffected(rows, ["firefox"], ["161.0"])
+    assert [r.get("unaffected") for r in rows] == ["161.0", "161.0"]
+    rows = [_nvd_text_row(FF)]
+    app_1._mark_unaffected(rows, ["firefox"], ["160.0"])
+    assert "unaffected" not in rows[0]
+
+
+def test_nvd_saying_affected_beats_the_text(monkeypatch):
+    row = {**_nvd_text_row(FF), "cpe": [{"product": "firefox", "version": "*",
+                                         "versionEndExcluding": "163.0"}]}
+    app_1._mark_unaffected([row], ["firefox"], ["161.0"])
+    assert "unaffected" not in row
+
+
+def test_a_bound_on_another_branch_still_counts():
+    # The product name anchors only the first bound; the 20.x line is fixed in
+    # 20.12.1, so 20.5.0 is affected. Reading the anchored bound alone cleared it.
+    t = "Node.js before 18.20.1, 20.x before 20.12.1, and 21.x before 21.7.2 allow request smuggling."
+    assert app_1._text_affects(t, "node.js", "20.5.0") is True
+    assert app_1._text_affects(t, "node.js", "26.13.1") is False
+    # "through" is inclusive: 3.1.6 is affected, 3.1.7 is not.
+    t = "OpenSSL before 3.0.15, and 3.1.0 through 3.1.6, mishandle a QUIC frame."
+    assert app_1._text_affects(t, "openssl", "3.1.6") is True
+    assert app_1._text_affects(t, "openssl", "3.1.7") is False
