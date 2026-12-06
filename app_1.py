@@ -1827,9 +1827,35 @@ def _one_line(text: str) -> str:
     published half a quote -- `says \u201cI had a similar issue on a Windows 2019
     server.` -- with the closing quote and the citation gone.
     """
-    plain = _CITE.sub("", _strip_template_header(text or "")).strip()
+    raw = _strip_template_header(text or "")
+    first, _items = answer_agent.split_summary(raw)
+    if first and _forum_quote(first):
+        alt = next((s for s in _sentences(" ".join(raw.split()))
+                    if not _forum_quote(s) and not re.match(r"\d+[.)]\s", s)), "")
+        return _CITE.sub("", alt).strip() or FORUM_ONLY
+    plain = _CITE.sub("", raw).strip()
     head, _items = answer_agent.split_summary(plain)
     return head or answer_agent._one_sentence(plain) or "No answer could be composed."
+
+
+# A Reddit comment is somebody's opinion, not the answer: "The top-voted Reddit
+# answer to this question says “I had a similar issue on a Windows 2019
+# server.”" sat in the headline slot, bigger than the verdict's reason.
+FORUM_ONLY = ("The only direct answer is a Reddit comment, not a vendor source; "
+              "it is quoted under Read more.")
+_QUOTED = re.compile(r"“[^”]*”|\"[^\"]*\"")
+_FORUM = re.compile(r"\breddit\b|(?<!\w)[ru]/\w|\btop[- ]voted\b|\bcomment(?:er)?s?\b|"
+                    r"\bupvotes?\b|\bthread\b", re.I)
+
+
+def _forum_quote(sentence: str) -> bool:
+    """A sentence that is a quoted forum post plus a frame: a quotation, the
+    sentence or its citation naming Reddit, and at most a dozen words outside
+    the quotes ("The top-voted Reddit answer to this question says" is nine)."""
+    s = (sentence or "").strip()
+    if not (_QUOTED.search(s) and _FORUM.search(s)):
+        return False
+    return len(_QUOTED.sub(" ", _CITE.sub("", s)).split()) <= 12
 
 
 def _answer_line(results: dict, text: str) -> str:
@@ -1845,6 +1871,8 @@ def _answer_line(results: dict, text: str) -> str:
     lead = answer_agent.verdict_lead(results.get("decision"))
     body = text[len(lead):] if lead and (text or "").startswith(lead) else (text or "")
     line = _one_line(body) if body.strip() else ""
+    if line == FORUM_ONLY and results.get("decision"):
+        line = ""  # the verdict's own reason leads instead (_tab_short)
     ex = results.get("extracted") or {}
     if ex.get("grounded"):
         line = (f"{ex['value']} — read by {ex['model'] or 'the model'} from "
@@ -1865,7 +1893,8 @@ def render_answer(presented, *, key: str = "", lead: str = "") -> None:
     stripped from the headline so the answer does not say it twice.
     """
     head, items = answer_agent.split_summary(presented.text)
-    head = _CITE.sub("", head) if head else presented.text
+    head = (_one_line(presented.text) if _forum_quote(head)
+            else _CITE.sub("", head) if head else presented.text)
     if lead and head.startswith(lead):
         head = head[len(lead):].strip()
     if head:
@@ -2572,7 +2601,8 @@ def _tab_short(results: dict, presented=None) -> None:
            else _headline_release(results, query) if asks_value else None)
     if rel:
         d = monitor.parse_ymd(rel.get("date"))
-        st.markdown(f"### {rel.get('product') or 'Latest'} v{rel.get('version')}")
+        st.markdown(f"### {vendor.pretty(rel['product']) if rel.get('product') else 'Latest'} "
+                    f"v{rel.get('version')}")
         st.write(f"Released {d.isoformat() if d else rel.get('date')} · source: "
                  f"{rel.get('source', 'release notes')}"
                  + (f" · [link]({rel['url']})" if rel.get("url") else ""))
@@ -2608,6 +2638,14 @@ def _tab_short(results: dict, presented=None) -> None:
     if presented is not None and graph.asks(query) == "cve" and _NEWEST.search(query):
         newest = answer_agent.newest_advisory_line(presented.evidence)
         line = f"{newest} {line}".strip() if newest else line
+    if line == answer_agent.NOT_FOUND and results.get("timeouts"):
+        # The feeds that would hold it never answered: "I cannot find that
+        # information" headlined "What bugs were fixed in Chrome recently?"
+        # with release notes, CVE and shared sources all late (2026-12-06).
+        if not dec:
+            st.markdown(f"### ⏱️ {TIMED_OUT[0].upper() + TIMED_OUT[1:]}")
+            return
+        line = ""
     if line and _ASKS_WHAT.match(query):
         st.markdown(f"### {line}")
         if dec and dec.get("verdict") not in (None, "safe", "insufficient_evidence"):
@@ -3236,12 +3274,18 @@ def _submit(q: str, row: Optional[dict] = None) -> None:
 
 # The home page's starters, and the sidebar's. Each one is answered end to
 # end by the feeds alone (web search off); the last shows the web-search offer.
+# Each one asked live and judged before it went in (2026-12-06). Dropped:
+# "Latest Node.js version?" (headlines a v27 alpha as latest), "Any security
+# vulnerabilities in Python?" (timed out cold; garbled flaw when it answered),
+# "Does Docker work on macOS?" (no document names both), "What bugs were fixed
+# in Chrome recently?" (three feeds late on a cold ask, nothing to answer from).
 EXAMPLES = [
     "Is it safe to update Firefox?",
-    "Latest Node.js version?",
-    "What bugs were fixed in Chrome recently?",
-    "Any security vulnerabilities in Python?",
+    "Latest Firefox version?",
+    "Latest Chrome version?",
+    "Any security vulnerabilities in Node.js?",
     "Latest Django release notes",
+    "Is it safe to update Synology NAS?",
 ]
 
 
