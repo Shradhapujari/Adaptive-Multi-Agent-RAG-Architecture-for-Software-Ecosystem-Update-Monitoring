@@ -1434,17 +1434,37 @@ def enrich_reddit_docs_with_top_comments(docs: list) -> list:
 VENDOR_REDDIT_TIMEOUT = float(os.environ.get("MARAG_VENDOR_REDDIT_TIMEOUT", "90"))
 
 
-def fetch_vendor_reddit(vendor: str, query: str = "", limit: int = 10, outages=None) -> list:
-    """Fetch targeted Reddit posts for a specific vendor subreddit, filtered by query relevance."""
-    try:
+# The raw page, kept ten minutes per subreddit. The page does not depend on
+# the question, each question asks for it once per phrasing, and the demo
+# gives a step ten seconds: a fetch it abandons still lands here, so the next
+# question about the product has the posts at once. A failed fetch is not kept.
+SUBREDDIT_PAGE_TTL = 600.0
+_SUBREDDIT_PAGES: dict = {}     # subreddit -> (fetched at, json)
+_SUBREDDIT_LOCKS: dict = {}     # one fetch per subreddit at a time
+
+
+def _subreddit_page(sub: str) -> dict:
+    import threading
+    with _SUBREDDIT_LOCKS.setdefault(sub, threading.Lock()):
+        hit = _SUBREDDIT_PAGES.get(sub)
+        if hit and time.time() - hit[0] < SUBREDDIT_PAGE_TTL:
+            return hit[1]
         r = requests.get(
             "https://releasetrain.io/api/reddit/by-subreddit",
-            params={"q": vendor.lower(), "limit": 200},
+            params={"q": sub, "limit": 200},
             timeout=VENDOR_REDDIT_TIMEOUT
         )
         if r.status_code != 200:
             raise RuntimeError(f"HTTP {r.status_code}")
         data = r.json()
+        _SUBREDDIT_PAGES[sub] = (time.time(), data)
+        return data
+
+
+def fetch_vendor_reddit(vendor: str, query: str = "", limit: int = 10, outages=None) -> list:
+    """Fetch targeted Reddit posts for a specific vendor subreddit, filtered by query relevance."""
+    try:
+        data = _subreddit_page(vendor.lower())
         posts = data.get("data", [])
 
         # Filter by query relevance if query provided

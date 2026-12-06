@@ -272,7 +272,7 @@ def test_a_vendorless_question_gets_only_on_subject_community_posts(empty_lake, 
 def test_outage_and_eol_questions_decline_when_web_search_is_off(q):
     """Live check 2026-11-20: with web search off, "Is GitHub down?" got a
     patch_urgently verdict from unrelated GitHub Actions advisories."""
-    assert "Web search" in app_1._needs_live_note(q, live=False)
+    assert "haven't searched" in app_1._needs_live_note(q, live=False)  # the console adds the Search-the-web button
     assert app_1._needs_live_note(q, live=True) is None
 
 
@@ -337,7 +337,7 @@ def test_rule_based_answer_quotes_the_live_source():
 
 @pytest.mark.parametrize("q", ["What happened to Microsoft recently?", "What is Kubernetes?"])
 def test_general_questions_need_web_search(q):
-    assert "Web search" in app_1._needs_live_note(q, live=False)
+    assert "haven't searched" in app_1._needs_live_note(q, live=False)  # the console adds the Search-the-web button
     assert app_1._needs_live_note(q, live=True) is None
 
 

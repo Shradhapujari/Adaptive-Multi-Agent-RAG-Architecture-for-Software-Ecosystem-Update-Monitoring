@@ -970,6 +970,9 @@ class PresentedAnswer:
     model: str = ""
     note: str = ""
     evidence: List[Evidence] = field(default_factory=list)
+    # What the guardrail rejected in the first draft, when there was a retry:
+    # with mode "llm" the retry fixed it, with "rule-based" it did not.
+    rejections: List[str] = field(default_factory=list)
 
 
 @lru_cache(maxsize=1)
@@ -1160,6 +1163,7 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
                                    "findings, each with its date and its citation"
                                    if none_inside else "")
     spec = _resolve_spec(model_spec)
+    rejections: List[str] = []
 
     if spec:
         try:
@@ -1203,7 +1207,8 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
                         verdict=(results.get("decision") or {}).get("verdict"))
                     if verdict.ok:
                         return PresentedAnswer(text, "llm", client.spec,
-                                               evidence=evidence)
+                                               evidence=evidence, rejections=rejections)
+                    rejections = rejections or [v.detail for v in verdict.violations]
                     problems = "; ".join(str(v) for v in verdict.violations)
                     note = f"model output failed the guardrail — {problems}"
                     prompt = feedback_prompt(prompt, text, verdict)
@@ -1216,4 +1221,5 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
 
     return PresentedAnswer(
         deterministic_paragraph(query, evidence, window_note, results.get("headline")),
-        "rule-based", note=note, evidence=evidence)
+        "rule-based", note=note, evidence=evidence,
+        rejections=rejections)
