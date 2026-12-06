@@ -408,6 +408,7 @@ def run_single_agent(query: str, top_k: int = 4) -> dict:
 
 _RELEASE_TAG = re.compile(r"/releases/tag/([^\s/?#]+)")
 _DOTTED = re.compile(r"\d+(?:\.\d+)+")
+_PRE = re.compile(r"[-.+_]?(?:alpha|beta|rc|pre|preview|dev|nightly|canary)", re.I)
 
 
 def _tag_disagrees(text: str, version: str) -> bool:
@@ -416,17 +417,23 @@ def _tag_disagrees(text: str, version: str) -> bool:
     The feed reads its version off the tag and misreads monorepo tags: npm/cli's
     libnpmpack-v8.0.6 and config-v10.14.0 arrived as npm 0.6.0 and npm 14.0.0
     (2026-12-03 sweep), AutoGPT's autogpt-platform-beta-v0.12.2 as 12.2.0.
-    Trailing zeros are ignored, so tag v26.0.0 agrees with 26.0.
+    Trailing zeros are ignored, so tag v26.0.0 agrees with 26.0. A pre-release
+    tag states a pre-release: Node.js's v27.0.0-alpha.0 tags arrived as
+    "27.0.0", channel "major", and were called the latest Node.js release
+    (2026-12-03 sweep). It agrees only with a version that says so itself.
     ponytail: dotted versions only; an underscore tag (curl-8_5_0) is not checked.
     """
     import urllib.parse
     m = _RELEASE_TAG.search(text or "")
-    # The first number is the tag's version; any later one is a pre-release
-    # suffix (v27.0.0-alpha.0...).
-    tag = _DOTTED.search(urllib.parse.unquote(m.group(1))) if m else None
+    name = urllib.parse.unquote(m.group(1)) if m else ""
+    # The first number is the tag's version; what follows it may mark a
+    # pre-release (v27.0.0-alpha.0...).
+    tag = _DOTTED.search(name)
     num = _DOTTED.search(version or "")
     if not tag or not num:
         return False
+    if _PRE.match(name[tag.end():]) and not _PRE.search(version):
+        return True
 
     def key(s):
         t = [int(x) for x in s.split(".")]

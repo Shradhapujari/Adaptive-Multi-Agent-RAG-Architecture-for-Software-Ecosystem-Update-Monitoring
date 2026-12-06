@@ -37,7 +37,16 @@ def test_a_misread_tag_is_dropped_even_when_nothing_is_left():
 def test_a_tag_that_states_the_same_version_is_kept():
     for number, tag in [("7.3.0", "v7.3.0"), ("5.60.0", "svelte%405.60.0"),
                         ("1.100.1", "1.100.1"), ("26.0", "v26.0.0"),
-                        # live Node.js tag: the suffix is not the version
-                        ("27.0.0", "v27.0.0-alpha.0.2.0")]:
+                        ("6.18.0", "release-6.18.0")]:
         rows = [_raw(number, "notes", url=f"https://github.com/o/r/releases/tag/{tag}")]
         assert _versions(rows) == [number], tag
+
+
+def test_a_pre_release_tag_labelled_as_the_release_is_dropped():
+    # Live 2026-12-03: three Node.js rows labelled "27.0.0", channel "major",
+    # each a v27.0.0-alpha tag -- "The latest Node.js release is v27.0.0".
+    for tag in ("v27.0.0-alpha.0.2.0", "v7.4.0-rc3", "2.0.0-beta.1", "v1.2.0.pre"):
+        rows = [_raw("26.13.1", "n", url="https://github.com/nodejs/node/releases/tag/v26.13.1"),
+                _raw(tag.lstrip("v").split("-")[0].removesuffix(".pre"), "n",
+                     url=f"https://github.com/nodejs/node/releases/tag/{tag}")]
+        assert _versions(rows) == ["26.13.1"], tag
