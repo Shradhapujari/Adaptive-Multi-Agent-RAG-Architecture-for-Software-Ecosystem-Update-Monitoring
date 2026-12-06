@@ -3235,14 +3235,16 @@ def _submit(q: str, row: Optional[dict] = None) -> None:
 
 
 # The home page's starters, and the sidebar's. Each one is answered end to
-# end by the feeds alone (web search off); the last shows the web-search offer.
+# end by the feeds alone (web search off). "Does Docker work on macOS?" was
+# the sixth until 2026-12-06: live, its headline was a Reddit comment about an
+# unrelated container. A starter is a promise; add one back only after it has
+# been asked on the deployed app and answered on topic.
 EXAMPLES = [
     "Is it safe to update Firefox?",
     "Latest Node.js version?",
     "What bugs were fixed in Chrome recently?",
     "Any security vulnerabilities in Python?",
     "Latest Django release notes",
-    "Does Docker work on macOS?",
 ]
 
 
