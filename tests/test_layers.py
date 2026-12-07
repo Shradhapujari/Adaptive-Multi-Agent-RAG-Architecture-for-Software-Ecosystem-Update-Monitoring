@@ -211,3 +211,26 @@ def test_demo_store_never_writes_planted_rows(tmp_path):
     db = open_store(str(tmp_path / "s.db"))
     app_1._DemoStore(db).record_documents("community", [CLEAN] + layers.planted("Firefox"))
     assert {r[0] for r in db.conn.execute("SELECT url FROM documents")} == {CLEAN["url"]}
+
+
+def test_a_misspelt_layer_name_keeps_every_layer_on(monkeypatch):
+    # "ouput" used to parse to no layers at all, switching off the grounding
+    # check and the final scrub with no sign anything was wrong.
+    monkeypatch.setenv("MARAG_GUARDS", "ouput")
+    assert all(layers.on(x) for x in layers.LAYERS)
+    monkeypatch.setenv("MARAG_GUARDS", "input,ouput")
+    assert all(layers.on(x) for x in layers.LAYERS)
+    monkeypatch.setenv("MARAG_GUARDS", "input, output")
+    assert layers.on("input") and layers.on("output") and not layers.on("tool")
+
+
+def test_the_ledger_masks_what_it_records(tmp_path, monkeypatch):
+    # A violation quotes the model's sentence; a key the model repeated must
+    # not land in the JSONL file or the download.
+    path = tmp_path / "ledger.jsonl"
+    monkeypatch.setenv("MARAG_LEDGER", str(path))
+    key = "sk-" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6"
+    led = layers.Ledger("q")
+    led.add("output", "grounding_check", "reject", violations=[f"says {key} works"], n=1)
+    assert key not in path.read_text() and key not in led.to_jsonl()
+    assert led.verify()

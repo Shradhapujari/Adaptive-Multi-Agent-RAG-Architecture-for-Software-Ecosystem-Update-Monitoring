@@ -48,7 +48,26 @@ def _parse(spec: str) -> frozenset:
         return frozenset(LAYERS)
     if spec == "none":
         return frozenset()
-    return frozenset(x.strip() for x in spec.split(",") if x.strip() in LAYERS)
+    names = [x.strip() for x in spec.split(",") if x.strip()]
+    unknown = [x for x in names if x not in LAYERS]
+    if unknown:
+        # Fail closed: "ouput" used to parse to no layers, switching off the
+        # grounding check and the final scrub without a word.
+        import warnings
+        warnings.warn(f"{ENV}: unknown layer(s) {unknown}; keeping all layers on")
+        return frozenset(LAYERS)
+    return frozenset(names)
+
+
+def _masked(value):
+    """`value` with every string in it masked, structure kept."""
+    if isinstance(value, str):
+        return mask(value)[0]
+    if isinstance(value, dict):
+        return {k: _masked(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_masked(v) for v in value]
+    return value
 
 
 def configure(names: Optional[Iterable[str]]) -> None:
@@ -82,8 +101,10 @@ class Ledger:
 
     def add(self, layer: str, event: str, verdict: str, **detail) -> Dict:
         prev = self.records[-1]["hash"] if self.records else _GENESIS
+        # Details quote model sentences and fetched text: masked like the
+        # question, so a key repeated there never reaches the file either.
         body = {"seq": len(self.records), "ts": round(time.time(), 3), "layer": layer,
-                "event": event, "verdict": verdict, "detail": detail, "prev": prev}
+                "event": event, "verdict": verdict, "detail": _masked(detail), "prev": prev}
         rec = {**body, "hash": _seal(prev, body)}
         self.records.append(rec)
         path = os.environ.get(LEDGER_ENV)
