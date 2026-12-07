@@ -665,42 +665,53 @@ def _vkey(v: str):
         return (1, Version("0"), v)
 
 
-def _latest(name: str, ecosystem: str) -> Optional[str]:
+def _unread(err) -> Optional[str]:
+    """A lookup error that leaves the registry unread: anything but 404."""
+    return err if err and err != "HTTP 404" else None
+
+
+def _latest(name: str, ecosystem: str) -> Tuple[Optional[str], Optional[str]]:
+    """(latest version, error that left the registry unread)."""
     url, read = _REGISTRY[ecosystem]
     data, err = _get_json(url.format(name))
-    return read(data) if not err and isinstance(data, dict) else None
+    return (read(data) if not err and isinstance(data, dict) else None), _unread(err)
 
 
 # One release's own page: present only if that version was published there.
 _RELEASE = {"PyPI": "https://pypi.org/pypi/{}/{}/json", "npm": "https://registry.npmjs.org/{}/{}"}
 
 
-def _released(name: str, ecosystem: str, version: str) -> bool:
+def _released(name: str, ecosystem: str, version: str) -> Tuple[bool, Optional[str]]:
     data, err = _get_json(_RELEASE[ecosystem].format(name, version))
-    return not err and isinstance(data, dict)
+    return (not err and isinstance(data, dict)), _unread(err)
 
 
-def _registries(name: str, eco: Optional[str], asked: Optional[str]) -> List[Tuple[str, str]]:
-    """(ecosystem, version to check) for every registry the question can mean.
+def _registries(name: str, eco: Optional[str], asked: Optional[str]) -> Tuple[List[Tuple[str, str]], List[str]]:
+    """(ecosystem, version to check) for every registry the question can mean,
+    and the registries that could not be read.
 
     A named ecosystem is the one. Otherwise every registry that has the
     package -- with an asked version, every one that released it: PyPI holds
     placeholders under most popular npm names, and taking the first registry
     that knew the name checked PyPI jsonwebtoken for "Is the jsonwebtoken
     package 8.5.0 safe?" and called it clean; npm jsonwebtoken 8.5.0 has
-    three CVE advisories (live, 2026-12-02).
+    three CVE advisories (live, 2026-12-02). A registry that timed out is
+    unread, not absent: reading it as absent made the same question PyPI-only
+    and clean whenever npm was slow.
     """
-    if eco:
-        latest = _latest(name, eco)
-        return [(eco, asked or latest)] if latest else []
-    out = []
-    for e in ("PyPI", "npm"):
-        if asked:
-            if _released(name, e, asked):
-                out.append((e, asked))
-        elif (latest := _latest(name, e)):
-            out.append((e, latest))
-    return out
+    out, unread = [], []
+    for e in ([eco] if eco else ["PyPI", "npm"]):
+        if asked and not eco:
+            ok, err = _released(name, e, asked)
+            v = asked if ok else None
+        else:
+            v, err = _latest(name, e)
+            v = (asked or v) if v else None
+        if err:
+            unread.append(f"{e}: {err}")
+        elif v:
+            out.append((e, v))
+    return out, unread
 
 
 def package_safety(query: str) -> dict:
@@ -718,7 +729,10 @@ def package_safety(query: str) -> dict:
     if not ref:
         return out | {"meta": _meta("package_safety", "OSV", [], "no package named", False)}
     name, eco, asked = ref
-    found = _registries(name, eco, asked)
+    found, unread = _registries(name, eco, asked)
+    if unread:
+        # One unread registry is no clean answer for the others either.
+        return out | {"meta": _meta("package_safety", "OSV", [], "; ".join(unread), True)}
     if not found:
         where = eco or "PyPI or npm"
         return out | {"meta": _meta("package_safety", "OSV", [],
