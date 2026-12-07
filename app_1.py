@@ -409,6 +409,43 @@ def run_single_agent(query: str, top_k: int = 4) -> dict:
 
 # ── AGENT 3: RELEASE NOTES AGENT ─────────────────────────
 
+_RELEASE_TAG = re.compile(r"/releases/tag/([^\s/?#]+)")
+_DOTTED = re.compile(r"\d+(?:\.\d+)+")
+_PRE = re.compile(r"[-.+_]?(?:alpha|beta|rc|pre|preview|dev|nightly|canary)", re.I)
+
+
+def _tag_disagrees(text: str, version: str) -> bool:
+    """Does the GitHub release tag in a row's link state another version than `version`?
+
+    The feed reads its version off the tag and misreads monorepo tags: npm/cli's
+    libnpmpack-v8.0.6 and config-v10.14.0 arrived as npm 0.6.0 and npm 14.0.0
+    (2026-12-03 sweep), AutoGPT's autogpt-platform-beta-v0.12.2 as 12.2.0.
+    Trailing zeros are ignored, so tag v26.0.0 agrees with 26.0. A pre-release
+    tag states a pre-release: Node.js's v27.0.0-alpha.0 tags arrived as
+    "27.0.0", channel "major", and were called the latest Node.js release
+    (2026-12-03 sweep). It agrees only with a version that says so itself.
+    ponytail: dotted versions only; an underscore tag (curl-8_5_0) is not checked.
+    """
+    import urllib.parse
+    m = _RELEASE_TAG.search(text or "")
+    name = urllib.parse.unquote(m.group(1)) if m else ""
+    # The first number is the tag's version; what follows it may mark a
+    # pre-release (v27.0.0-alpha.0...).
+    tag = _DOTTED.search(name)
+    num = _DOTTED.search(version or "")
+    if not tag or not num:
+        return False
+    if _PRE.match(name[tag.end():]) and not _PRE.search(version):
+        return True
+
+    def key(s):
+        t = [int(x) for x in s.split(".")]
+        while len(t) > 1 and t[-1] == 0:
+            t.pop()
+        return t
+    return key(tag.group()) != key(num.group())
+
+
 def _one_row_per_release(rows: list) -> list:
     """Release rows with the feed's per-commit rows collapsed.
 
@@ -425,9 +462,24 @@ def _one_row_per_release(rows: list) -> list:
     passes advisories through untouched, so it can run on the merged pool: the
     terminal's release rows reach it without having been through here, and
     cited "linux v7.44.0" (7.4-rc4) for a Fedora question (sweep, 2026-11-25).
+
+    A row whose GitHub release tag states another version than the one it is
+    labelled with is dropped outright, even if that empties the list: a wrong
+    version is worse than none (see `_tag_disagrees`).
     """
     url = lambda v: v.get("versionUrl") or v.get("url") or ""  # noqa: E731
     rel = [v for v in rows if vendor.is_release_record(v)]
+    # The tag is read off the row's own link only: notes that link another
+    # version's tag ("changes since .../tag/v26.13.0") say nothing about this
+    # row. The feed leaves versionUrl empty and puts the link in the notes, so
+    # notes that are nothing but a link stand in for it.
+    notes = lambda v: str(v.get("versionReleaseNotes") or v.get("notes_full")  # noqa: E731
+                          or v.get("notes") or "").strip()
+    link = lambda v: url(v) or (notes(v) if re.fullmatch(r"https?://\S+", notes(v)) else "")  # noqa: E731
+    bad = {id(v) for v in rel if _tag_disagrees(
+        link(v), str(v.get("versionNumber") or v.get("version") or ""))}
+    rows = [v for v in rows if id(v) not in bad]
+    rel = [v for v in rel if id(v) not in bad]
     tags = [v for v in rel if "/commit/" not in url(v)]
     is_rel, keep = {id(v) for v in rel}, {id(v) for v in (tags or rel)}
     seen, out = set(), []
