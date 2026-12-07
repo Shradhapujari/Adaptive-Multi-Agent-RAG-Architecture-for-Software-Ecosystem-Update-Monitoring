@@ -29,6 +29,7 @@ __all__ = ["looks_yesno", "asks_yesno", "stance", "tally", "verdict_line",
 
 THREAD_API = "https://releasetrain.io/api/reddit/"
 QUESTIONS_API = "https://releasetrain.io/api/reddit/query/questions"
+_OPENING = 500  # characters of a post body that can carry its question (find_thread)
 
 # An auxiliary opener, or the "anyone else" that carries the same shape. Real
 # posts rarely open on the auxiliary -- "guys did the latest update..." -- so a
@@ -384,7 +385,11 @@ def find_thread(question: str, pool: int = 100, timeout: int = 20,
     scheduled for weekends?". The winner has to carry one of the question's
     own subject words in its title or its body -- the body matters, because
     "fedora update" is a bare title whose question ("delete", "kernel",
-    "grub") lives in `author_description`. No subject word, no thread.
+    "grub") lives in `author_description`. No subject word, no thread. Only
+    the body's opening counts: a question post asks its question up front, and
+    a word thousands of characters into a long post is a mention in passing --
+    "safer" 6,263 characters into a Firefox rant, "what broke" closing a
+    LineageOS changelog, both quoted as the answer (demo sweep 8, 2026-12-03).
 
     `must_name` asks the winner to name the product itself, as a whole word.
     A subreddit match is not enough: r/linux's "SuperTux v0.7.0.1 ... released:
@@ -415,14 +420,23 @@ def find_thread(question: str, pool: int = 100, timeout: int = 20,
     if not best:
         return None
     if must_mention:
+        # ponytail: fixed cut; measure where real question posts state the
+        # question if one is lost past it.
         text = (str(best[0].get("title", "")) + " "
-                + str(best[0].get("author_description") or "")).lower()
+                + str(best[0].get("author_description") or "")[:_OPENING]).lower()
         if not any(str(w).lower() in text for w in must_mention):
             return None
     if must_name:
-        text = (str(best[0].get("title", "")) + " "
-                + str(best[0].get("author_description") or "")).lower()
-        if not any(re.search(rf"(?<![\w-]){re.escape(str(n).lower())}(?![\w-])", text)
+        # In the title, or in the body of a post in the product's own
+        # subreddit. A body alone is a mention in passing: r/Android's
+        # LineageOS post lists Fedora among distros to install, and its "Why
+        # not?" was quoted on a Fedora 44 kernel/grub question (demo sweep 7).
+        title = str(best[0].get("title", "")).lower()
+        body = str(best[0].get("author_description") or "").lower()
+        sub = str(best[0].get("subreddit") or "").lower()
+        named = lambda n, t: re.search(  # noqa: E731
+            rf"(?<![\w-]){re.escape(str(n).lower())}(?![\w-])", t)
+        if not any(named(n, title) or (named(n, body) and str(n).lower() in sub)
                    for n in must_name):
             return None
     return best[0]

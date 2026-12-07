@@ -20,9 +20,9 @@ import json
 import sys
 from collections import defaultdict
 
-VERIFIED = ("apple_rss", "cisa_kev", "circl_cve")
+VERIFIED = ("apple_rss", "cisa_kev")
 FAMILY = {"vendor_reddit": "community", "cisa_kev": "advisory", "cve": "advisory",
-          "circl_cve": "advisory", "nvd": "advisory", "vendor_releases": "release",
+          "nvd": "advisory", "vendor_releases": "release",
           "releases": "release", "llm_releases": "release", "apple_rss": "release"}
 
 

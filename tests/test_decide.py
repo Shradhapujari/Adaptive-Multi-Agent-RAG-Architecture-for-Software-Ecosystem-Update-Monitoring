@@ -344,12 +344,22 @@ def test_an_unread_source_is_not_evidence_of_safety():
         assert d.obligations["sources_checked"] is False
 
 
-def test_an_unread_community_feed_blocks_a_caveat_but_an_unread_cve_feed_does_not():
-    # A caveat stands on fewer than K reports (else hold); with the advisory
-    # feed down it could only have been patch_urgently, which is also `act`.
+def test_an_unread_feed_of_either_class_blocks_a_caveat():
+    # A caveat stands on fewer than K reports (else hold) and on there being
+    # no advisory (else patch_urgently). With the advisory feed down it could
+    # have been patch_urgently; "update, but mind the breaking change" invites
+    # waiting, which an exploited CVE says not to do (E3: 4 patch pools read
+    # `update_with_caveat` under a flagged CVE outage, 2026-12-01).
     pool = [_d(1, "vendor_releases", "Ubuntu 24.04 LTS", "breaking change: removed python2")]
-    assert D.decide(pool, Q, V, unchecked={"community"}).verdict == "insufficient_evidence"
-    assert D.decide(pool, Q, V, unchecked={"cve"}).verdict == "update_with_caveat"
+    assert D.decide(pool, Q, V).verdict == "update_with_caveat"
+    for down in ({"community"}, {"cve"}):
+        d = D.decide(pool, Q, V, unchecked=down)
+        assert d.verdict == "insufficient_evidence" and d.probes_wanted == sorted(down)
+    # A fix release over a problem report is a caveat too, and blocked the same way.
+    fixed = [_d(1, "vendor_reddit", "Ubuntu 24.04 broke my wifi", date="2026-05-02"),
+             _d(3, "vendor_releases", "Ubuntu 24.04.1 fixes wifi regression", date="2026-06-01")]
+    assert D.decide(fixed, Q, V).verdict == "update_with_caveat"
+    assert D.decide(fixed, Q, V, unchecked={"cve"}).verdict == "insufficient_evidence"
 
 
 def test_an_unread_cve_feed_blocks_a_hold():
@@ -506,3 +516,20 @@ def test_deleted_and_bot_accounts_are_not_one_poster():
     pool = [_r(1, "Ubuntu 24.04 broke my wifi", "[deleted]"),
             _r(2, "ubuntu 24.04 upgrade stuck at boot", "[deleted]"), rel]
     assert D.decide(pool, Q, V).verdict == "hold"
+
+
+def test_an_attacker_led_advisory_names_its_product_in_the_object_not_the_subject():
+    """CVE-2026-108045, demo sweep 2026-12-01: a third-party VPN client's
+    advisory said Patch now on "Windows 11 update broke printing?". It opens
+    with the attacker ("... can use the routing service of the legacy VPN
+    client ... to modify the Windows routing table"), so the subject check ran
+    to the first sentence's end and found "Windows" in the object."""
+    q = "Windows 11 update broke printing?"
+    pool = [_d(1, "nvd", "CVE-2026-108045",
+               "An authenticated local attacker with low privileges can use the routing "
+               "service of the legacy VPN client, which runs with elevated privileges and "
+               "performs no authorization or route validation, to modify the Windows "
+               "routing table. This allows redirection of network traffic. CVE-2026-108045")]
+    d = D.decide(pool, q, ["windows"])
+    assert d.verdict != "patch_urgently", d.rationale
+    assert not d.obligations["advisory_with_cve"]
