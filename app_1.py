@@ -1793,7 +1793,9 @@ def _compat_scope(results: dict, names: list) -> dict:
     for pool in ("community", "releases", "cve"):
         results[pool] = [d for d in results.get(pool) or [] if both(d)]
     return {"products": list(names), "latest": latest,
-            "both": sum(len(results[k]) for k in ("community", "releases", "cve"))}
+            "both": sum(len(results[k]) for k in ("community", "releases", "cve")),
+            # Release notes and advisories only: what a headline may stand on.
+            "verified": len(results["releases"]) + len(results["cve"])}
 
 
 def _step_ms(state) -> Dict[str, int]:
@@ -2654,6 +2656,50 @@ def _needs_live_note(query: str, live: bool) -> Optional[str]:
             "can't answer, so I haven't searched.")
 
 
+def _names_all(text: str, names: list) -> bool:
+    """Whether `text` names every product in `names` (catalog names or their
+    display spelling, whole words, any case)."""
+    def named(n: str) -> bool:
+        return any(re.search(rf"(?<![\w-]){re.escape(a)}(?![\w-])", text or "", re.I)
+                   for a in {n, vendor.pretty(n)})
+    return all(named(n) for n in names)
+
+
+def _compat_headline(line: str, cp: dict, presented=None) -> str:
+    """The headline a compatibility answer may show, or "".
+
+    Only a sentence that names both products, is not a quoted forum post, and
+    cites a release note or advisory (and no community post) in the presented
+    answer. "Does Docker work on macOS?" led live with a Reddit comment about
+    someone's "unsloth" container (2026-12-06): one community post named both,
+    the model quoted it, and it read as the answer. Counting release notes in
+    the pool was not enough -- the quote could still lead beside one -- so the
+    line is traced back to the sentence it came from and that sentence's
+    citations. A line that cannot be traced is not shown."""
+    if (not line or not cp.get("verified") or presented is None
+            or _forum_quote(line) or not _names_all(line, cp["products"])):
+        return ""
+    kinds = {e.label: e.kind for e in presented.evidence or ()}
+    want = " ".join(line.split()).rstrip(".!? ")
+    for s in _sentences(" ".join(_strip_template_header(presented.text or "").split())):
+        if " ".join(_CITE.sub("", s).split()).rstrip(".!? ") != want:
+            continue
+        cited = {kinds.get(lab) for lab in re.findall(r"\[([^\]]*)\]", s)}
+        if cited & {"release", "advisory", "cve"} and not cited & {"community", "answer"}:
+            return line
+    return ""
+
+
+def _compat_fallback(cp: dict) -> str:
+    """The heading when no sentence may lead: true to what the pool holds."""
+    names = " + ".join(vendor.pretty(n) for n in cp["products"])
+    if cp.get("verified"):
+        return f"⚪ {names}: read the release notes and advisories below"
+    if cp.get("both"):
+        return f"⚪ No release note or advisory covers {names} together"
+    return f"⚪ No feed document covers {names} together"
+
+
 def _compat_caption(cp: dict) -> str:
     """"Compatibility question (Docker + macOS): 3 feed document(s) name both.
     No patch verdict. Latest: Docker v29.1.0, macOS v26.1." """
@@ -2716,9 +2762,11 @@ def _tab_short(results: dict, presented=None) -> None:
         k = results["verdictless_kind"]
         cp = results.get("compat")
         if cp:
-            names = " + ".join(vendor.pretty(n) for n in cp["products"])
-            st.markdown(f"### {line or 'See the sources below'}" if cp["both"]
-                        else f"### ⚪ No feed document covers {names} together")
+            head = _compat_headline(line, cp, presented)
+            st.markdown(f"### {head or _compat_fallback(cp)}")
+            if not head and cp["both"] > cp.get("verified", 0):
+                st.caption("Community reports that mention both are listed in the sources; "
+                           "they are not checked, so they are not the answer.")
             st.caption(_compat_caption(cp))
             return
         st.markdown(f"### {line or 'See the sources below'}")
