@@ -32,7 +32,7 @@ def registries(monkeypatch):
             return {"vulns": S.osv.get(post["package"]["ecosystem"], [])}, None
         for key, val in S.table.items():
             if url.endswith(key):
-                return val, None
+                return (None, val) if isinstance(val, str) else (val, None)
         return None, "HTTP 404"
     monkeypatch.setattr(L, "_get_json", fake)
     return S
@@ -77,3 +77,21 @@ def test_a_version_no_registry_released_is_unresolved_not_clean(registries):
     r = L.package_safety("Is the moment package 4.0.0 safe?")
     assert registries.posts == [] and not r["meta"]["resolved"] and r["meta"]["error"]
     assert not any("no known advisories" in d["text"] for d in r["answer_docs"])
+
+
+@pytest.mark.parametrize("q, table", [
+    # npm timed out, PyPI has its placeholder: not "no known advisories
+    # against PyPI jsonwebtoken 1.0.0" -- npm was never read.
+    ("Is the jsonwebtoken package safe?",
+     {"pypi.org/pypi/jsonwebtoken/json": {"info": {"version": "1.0.0"}},
+      "registry.npmjs.org/jsonwebtoken/latest": "Timeout"}),
+    ("Is the jsonwebtoken package 8.5.0 safe?",
+     {"pypi.org/pypi/jsonwebtoken/8.5.0/json": {"info": {"version": "8.5.0"}},
+      "registry.npmjs.org/jsonwebtoken/8.5.0": "HTTP 503"}),
+])
+def test_an_unread_registry_is_an_outage_not_an_absence(registries, q, table):
+    registries.table = table
+    r = L.package_safety(q)
+    assert r["meta"]["error"], r["meta"]
+    assert not r["answer_docs"] and not r["verdict_docs"]
+    assert not registries.posts   # nothing checked, nothing called clean

@@ -96,6 +96,12 @@ _CHOOSE = re.compile(r"\bshould i (?:use|pick|choose|go with|learn)\b.*\bor\b"
 # "Postgres or MySQL for a new project?": two capitalised names either side of "or".
 _A_OR_B = re.compile(r"\b[A-Z][\w.+#-]* or [A-Z][\w.+#-]*")
 _COMPAT = re.compile(r"\bcompatib\w*|\bworks? with\b|\bdoes \S+(?: \S+)? support\b", _I)
+# Two catalog products and how they sit together: "Does Docker work on macOS?",
+# "macOS plus Docker", "Will macOS 26 break Docker Desktop?". Read only when
+# grounding found two products, so "works on my machine" is not one. No bare
+# "with"/"and": "Any issues with Chrome and Firefox?" asks about each.
+_PAIR_COMPAT = re.compile(r"\b(?:on|plus|under|together|alongside|work\w*|run(?:s|ning)?"
+                          r"|break\w*|broke\w*|support\w*)\b", _I)
 _HOWTO = re.compile(r"\bhow (?:do|can|to|should)\b|\berror\b|\bfix\b|\bexception\b|\bfailed\b", _I)
 _ERRNO = re.compile(r"\bE[A-Z]{3,}\b")          # EACCES, ENOENT: case-sensitive
 # "Is zoom better or teams?": lowercase names slip past _A_OR_B.
@@ -222,7 +228,7 @@ def kind(query: str, vendors: Sequence[str] = ()) -> Optional[str]:
     if (graph._COMPARE_RE.search(q) or _CHOOSE.search(q) or _A_OR_B.search(q)
             or _BETTER_OR.search(q)):
         return "compare"
-    if _COMPAT.search(q):
+    if _COMPAT.search(q) or (len(set(vendors)) >= 2 and _PAIR_COMPAT.search(q)):
         return "compat"
     if _HOWTO.search(q) or _ERRNO.search(q):
         return "howto"
@@ -676,42 +682,53 @@ def _vkey(v: str):
         return (1, Version("0"), v)
 
 
-def _latest(name: str, ecosystem: str) -> Optional[str]:
+def _unread(err) -> Optional[str]:
+    """A lookup error that leaves the registry unread: anything but 404."""
+    return err if err and err != "HTTP 404" else None
+
+
+def _latest(name: str, ecosystem: str) -> Tuple[Optional[str], Optional[str]]:
+    """(latest version, error that left the registry unread)."""
     url, read = _REGISTRY[ecosystem]
     data, err = _get_json(url.format(name))
-    return read(data) if not err and isinstance(data, dict) else None
+    return (read(data) if not err and isinstance(data, dict) else None), _unread(err)
 
 
 # One release's own page: present only if that version was published there.
 _RELEASE = {"PyPI": "https://pypi.org/pypi/{}/{}/json", "npm": "https://registry.npmjs.org/{}/{}"}
 
 
-def _released(name: str, ecosystem: str, version: str) -> bool:
+def _released(name: str, ecosystem: str, version: str) -> Tuple[bool, Optional[str]]:
     data, err = _get_json(_RELEASE[ecosystem].format(name, version))
-    return not err and isinstance(data, dict)
+    return (not err and isinstance(data, dict)), _unread(err)
 
 
-def _registries(name: str, eco: Optional[str], asked: Optional[str]) -> List[Tuple[str, str]]:
-    """(ecosystem, version to check) for every registry the question can mean.
+def _registries(name: str, eco: Optional[str], asked: Optional[str]) -> Tuple[List[Tuple[str, str]], List[str]]:
+    """(ecosystem, version to check) for every registry the question can mean,
+    and the registries that could not be read.
 
     A named ecosystem is the one. Otherwise every registry that has the
     package -- with an asked version, every one that released it: PyPI holds
     placeholders under most popular npm names, and taking the first registry
     that knew the name checked PyPI jsonwebtoken for "Is the jsonwebtoken
     package 8.5.0 safe?" and called it clean; npm jsonwebtoken 8.5.0 has
-    three CVE advisories (live, 2026-12-02).
+    three CVE advisories (live, 2026-12-02). A registry that timed out is
+    unread, not absent: reading it as absent made the same question PyPI-only
+    and clean whenever npm was slow.
     """
-    if eco:
-        latest = _latest(name, eco)
-        return [(eco, asked or latest)] if latest else []
-    out = []
-    for e in ("PyPI", "npm"):
-        if asked:
-            if _released(name, e, asked):
-                out.append((e, asked))
-        elif (latest := _latest(name, e)):
-            out.append((e, latest))
-    return out
+    out, unread = [], []
+    for e in ([eco] if eco else ["PyPI", "npm"]):
+        if asked and not eco:
+            ok, err = _released(name, e, asked)
+            v = asked if ok else None
+        else:
+            v, err = _latest(name, e)
+            v = (asked or v) if v else None
+        if err:
+            unread.append(f"{e}: {err}")
+        elif v:
+            out.append((e, v))
+    return out, unread
 
 
 def package_safety(query: str) -> dict:
@@ -729,7 +746,10 @@ def package_safety(query: str) -> dict:
     if not ref:
         return out | {"meta": _meta("package_safety", "OSV", [], "no package named", False)}
     name, eco, asked = ref
-    found = _registries(name, eco, asked)
+    found, unread = _registries(name, eco, asked)
+    if unread:
+        # One unread registry is no clean answer for the others either.
+        return out | {"meta": _meta("package_safety", "OSV", [], "; ".join(unread), True)}
     if not found:
         where = eco or "PyPI or npm"
         return out | {"meta": _meta("package_safety", "OSV", [],
