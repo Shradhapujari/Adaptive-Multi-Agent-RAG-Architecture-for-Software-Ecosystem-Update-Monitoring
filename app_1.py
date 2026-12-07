@@ -2605,17 +2605,39 @@ def _names_all(text: str, names: list) -> bool:
     return all(named(n) for n in names)
 
 
-def _compat_headline(line: str, cp: dict) -> str:
+def _compat_headline(line: str, cp: dict, presented=None) -> str:
     """The headline a compatibility answer may show, or "".
 
-    Only when a release note or advisory names both products, and the line
-    itself names both. "Does Docker work on macOS?" led live with a Reddit
-    comment about someone's "unsloth" container (2026-12-06): one community
-    post named both, the model quoted it, and it read as the answer. A
-    community post stays a source below; it never becomes the headline."""
-    if not line or not cp.get("verified"):
+    Only a sentence that names both products, is not a quoted forum post, and
+    cites a release note or advisory (and no community post) in the presented
+    answer. "Does Docker work on macOS?" led live with a Reddit comment about
+    someone's "unsloth" container (2026-12-06): one community post named both,
+    the model quoted it, and it read as the answer. Counting release notes in
+    the pool was not enough -- the quote could still lead beside one -- so the
+    line is traced back to the sentence it came from and that sentence's
+    citations. A line that cannot be traced is not shown."""
+    if (not line or not cp.get("verified") or presented is None
+            or _forum_quote(line) or not _names_all(line, cp["products"])):
         return ""
-    return line if _names_all(line, cp["products"]) else ""
+    kinds = {e.label: e.kind for e in presented.evidence or ()}
+    want = " ".join(line.split()).rstrip(".!? ")
+    for s in _sentences(" ".join(_strip_template_header(presented.text or "").split())):
+        if " ".join(_CITE.sub("", s).split()).rstrip(".!? ") != want:
+            continue
+        cited = {kinds.get(lab) for lab in re.findall(r"\[([^\]]*)\]", s)}
+        if cited & {"release", "advisory", "cve"} and not cited & {"community", "answer"}:
+            return line
+    return ""
+
+
+def _compat_fallback(cp: dict) -> str:
+    """The heading when no sentence may lead: true to what the pool holds."""
+    names = " + ".join(vendor.pretty(n) for n in cp["products"])
+    if cp.get("verified"):
+        return f"⚪ {names}: read the release notes and advisories below"
+    if cp.get("both"):
+        return f"⚪ No release note or advisory covers {names} together"
+    return f"⚪ No feed document covers {names} together"
 
 
 def _compat_caption(cp: dict) -> str:
@@ -2680,16 +2702,11 @@ def _tab_short(results: dict, presented=None) -> None:
         k = results["verdictless_kind"]
         cp = results.get("compat")
         if cp:
-            names = " + ".join(vendor.pretty(n) for n in cp["products"])
-            head = _compat_headline(line, cp)
-            if head:
-                st.markdown(f"### {head}")
-            elif cp["both"]:
-                st.markdown(f"### ⚪ No release note or advisory covers {names} together")
+            head = _compat_headline(line, cp, presented)
+            st.markdown(f"### {head or _compat_fallback(cp)}")
+            if not head and cp["both"] > cp.get("verified", 0):
                 st.caption("Community reports that mention both are listed in the sources; "
                            "they are not checked, so they are not the answer.")
-            else:
-                st.markdown(f"### ⚪ No feed document covers {names} together")
             st.caption(_compat_caption(cp))
             return
         st.markdown(f"### {line or 'See the sources below'}")
