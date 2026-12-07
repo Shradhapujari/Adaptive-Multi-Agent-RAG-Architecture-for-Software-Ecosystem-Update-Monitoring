@@ -69,7 +69,7 @@ Read-only GETs. No credentials. These drift, which is why `corpus_snapshot.py` e
 | `releasetrain.io` | `/api/v/`, `/api/v/search`, `/api/c/names`, `/api/c/name/<product>`, `/api/reddit/by-subreddit`, `/api/reddit/query/{questions,positive,cve}`, `/api/reddit/meta/subreddits` | releases, vendor records, community posts |
 | `cisa.gov` | Known Exploited Vulnerabilities catalogue | verified vulnerability tier |
 | `nvd.nist.gov` / CVE services | CVE records | verified vulnerability tier |
-| `apple.com`, `circl.lu` | security RSS | vendor advisories |
+| `apple.com` | security RSS | vendor advisories |
 | `news.google.com` | RSS | general news tier |
 | `reddit.com` | public JSON | community tier |
 

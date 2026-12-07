@@ -74,7 +74,78 @@ def _row(v: dict) -> dict:
         "is_cve": True,
         "verified": True,
         "tier": 1,
+        "cpe": _cpes(c),
     }
+
+
+def _cpes(c: dict) -> List[dict]:
+    """The record's vulnerable CPE entries: product, version and any range bounds.
+
+    A KEV row names a product and no version; NVD's configurations say which
+    versions are affected ("Is react 16.0.0 safe?" said Patch now on a CVE NVD
+    files against React 19.0.0-19.2.0 only, 2026-12-03)."""
+    out = []
+    for cf in c.get("configurations") or ():
+        for node in cf.get("nodes") or ():
+            for m in node.get("cpeMatch") or ():
+                parts = str(m.get("criteria", "")).split(":")
+                if m.get("vulnerable") and len(parts) > 5:
+                    out.append({"product": parts[4], "version": parts[5],
+                                **{k: v for k, v in m.items() if k.startswith("version")}})
+    return out
+
+
+_CPE_CACHE: dict = {}
+
+
+def lookup_cpes(cve_id: str, get: Optional[Callable] = None) -> Optional[List[dict]]:
+    """One CVE's vulnerable CPE entries, or None when NVD could not be read.
+
+    One attempt, no retry pause: this only narrows a verdict, so a failed
+    lookup leaves the advisory counting as it did before."""
+    if cve_id in _CPE_CACHE:
+        return _CPE_CACHE[cve_id]
+    key = os.environ.get("NVD_API_KEY", "").strip()
+    try:
+        vulns = _get({"cveId": cve_id}, get or requests.get, 1, 0,
+                     {"apiKey": key} if key else None).get("vulnerabilities") or []
+    except Exception:  # noqa: BLE001 -- unread is "unknown", not "unaffected"
+        return None
+    out = _cpes(vulns[0].get("cve", {})) if vulns else []
+    _CPE_CACHE[cve_id] = out
+    return out
+
+
+def affects(cpes: List[dict], product: str, version: str) -> Optional[bool]:
+    """Does NVD list `version` of `product` as vulnerable?
+
+    None when NVD lists nothing for the product (its CPE name differs, or the
+    record is not analysed yet) or a version does not parse: unknown, so the
+    caller keeps the advisory. "*" with no bounds, and "-", count as every
+    version."""
+    from packaging.version import InvalidVersion, Version
+    name = product.lower().replace(" ", "_")
+    rows = [m for m in cpes if str(m.get("product", "")).lower() == name]
+    if not rows:
+        return None
+    try:
+        v = Version(version)
+        for m in rows:
+            exact = str(m.get("version", ""))
+            if exact not in ("*", "-", ""):
+                if Version(exact) == v:
+                    return True
+                continue
+            lo = m.get("versionStartIncluding") or m.get("versionStartExcluding")
+            hi = m.get("versionEndIncluding") or m.get("versionEndExcluding")
+            if lo and (v < Version(lo) or (v == Version(lo) and "versionStartExcluding" in m)):
+                continue
+            if hi and (v > Version(hi) or (v == Version(hi) and "versionEndExcluding" in m)):
+                continue
+            return True
+    except InvalidVersion:
+        return None
+    return False
 
 
 def fetch(keyword: str, limit: int = 5, days: int = 90, retry: bool = True,
