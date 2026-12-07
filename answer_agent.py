@@ -169,14 +169,17 @@ CITATION_RULE = (
     # verbatim as its answer to "Any issues reported by Reddit users this
     # week?" -- Edge, the flags symptom, the version and the KB number, over
     # sources about Chrome and Ubuntu. The guardrail caught the version; the
-    # KB id is not version-shaped and went through.
-    "Required shape — this is a FORMAT example only. Its wording, versions, KB "
-    "numbers and symptoms are invented and appear in no source: copy the "
-    "layout, never the content.\n"
-    "Users report two problems with the latest Edge update [S1].\n"
+    # KB id is not version-shaped and went through. Marking it invented was
+    # not enough: "Is lodash 4.17.20 safe?" still opened "The latest Edge
+    # update is not the question, but..." (2026-12-03). The example now holds
+    # placeholders only, so there is no product or symptom to copy.
+    "Required shape — this is a FORMAT example only; each <...> stands for "
+    "what the sources say, never for text to write out: copy the layout, "
+    "never the content.\n"
+    "<one sentence that answers the question> [S1].\n"
     "\n"
-    "1. Dark mode options were removed from edge://flags in 144.0.3719.82 [S2].\n"
-    "2. The default search engine was hijacked after KB5121767 [S1].\n"
+    "1. <first finding: what is wrong or changed, and the version that fixes it> [S2].\n"
+    "2. <second finding> [S1].\n"
     "Do not invent versions, dates, CVE numbers or symptoms: every issue you "
     "name must appear in a source. If the sources genuinely do not answer the "
     f"question, do not guess or explain: reply with exactly “{NOT_FOUND}”\n"
