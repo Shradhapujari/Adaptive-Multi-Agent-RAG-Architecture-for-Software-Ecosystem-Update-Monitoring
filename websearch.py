@@ -122,6 +122,18 @@ def _to_doc(i: int, hit: dict) -> Optional[dict]:
     }
 
 
+def fallback_query(question: str, window=None, has_product: bool = True) -> str:
+    """The open search for `fallback`: the question, plus the month a window
+    names and "software update" when no product says what the question is
+    about. "What broke in September?" as typed returned "September in
+    History" pages (demo sweep 7, 2026-12-01)."""
+    q = question.strip().rstrip("?").strip()
+    if window and (window[0].year, window[0].month) == (window[1].year, window[1].month) \
+            and window[0] != window[1]:
+        q += f" {window[0]:%B %Y}"
+    return q if has_product else f"{q} software update"
+
+
 def fallback(query: str, limit: int = MAX_RESULTS) -> Tuple[List[dict], dict]:
     """The bounded escalation. Returns (docs, meta).
 
