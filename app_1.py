@@ -623,7 +623,7 @@ def _within(fn, default=_LATE, seconds: Optional[float] = None):
 # "cve" (releasetrain's CVE query) fills the advisory pool beside KEV, so it
 # rides with the security feeds: in the Reddit half a late call dropped its
 # rows while only community evidence was marked unread.
-SECURITY_KINDS = frozenset({"cisa", "circl", "cve", "news"})
+SECURITY_KINDS = frozenset({"cisa", "cve", "news"})
 REDDIT_KINDS = frozenset({"vendor_releases", "vendor_reddit", "releases", "llm", "reddit"})
 
 
@@ -765,7 +765,7 @@ _UNCHECKED_BY_AGENT = {
     # block every `safe`; report them if press ever carries the K reports.
     "Vendor Reddit": {"community"}, "Live Reddit": {"community"},
     "Reddit CVE": {"community"},
-    # The shared fetch, split (`SECURITY_KINDS`): KEV, CIRCL and the CVE query
+    # The shared fetch, split (`SECURITY_KINDS`): KEV and the CVE query
     # fill the advisory pool; the Reddit half holds no advisory feed.
     "Security feeds": {"cve"},
     "Shared sources": {"community"},
@@ -1248,7 +1248,7 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
         community, (sec, sec_dropped), (shared, dropped), releases = timed_all(
             ("Community", lambda: union_fetch(community_fetch, phrasings, pool_limit, window),
              [], "Community"),
-            ("Security feeds (CISA KEV, CVE, CIRCL, news)",
+            ("Security feeds (CISA KEV, CVE, news)",
              shared_fetch(SECURITY_KINDS, "Security feeds"),
              (none_shared, []), "Security feeds"),
             ("Shared sources (Reddit, releases)",

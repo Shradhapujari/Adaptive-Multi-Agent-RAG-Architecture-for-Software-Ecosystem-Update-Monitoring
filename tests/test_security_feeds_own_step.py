@@ -27,7 +27,7 @@ import rerank  # noqa: E402
 from app_1 import Rewrite  # noqa: E402
 
 FETCHERS = ["fetch_vendor_releases", "fetch_vendor_reddit", "fetch_live_releases",
-            "fetch_apple_rss", "fetch_cisa_kev", "fetch_circl_apple", "fetch_live_cve",
+            "fetch_apple_rss", "fetch_cisa_kev", "fetch_live_cve",
             "fetch_llm_releases", "fetch_live_reddit", "fetch_google_news", "fetch_news_feed"]
 
 
@@ -44,14 +44,14 @@ def test_the_security_kinds_fetch_only_the_security_feeds(called):
     marag.gather_sources("is windows safe", vendors=["windows"], kinds=app_1.SECURITY_KINDS)
     # fetch_live_cve feeds the "cve" pool beside KEV: left in the Reddit half,
     # a late Reddit call dropped those rows with only community marked unread.
-    assert set(called) == {"fetch_cisa_kev", "fetch_circl_apple", "fetch_live_cve",
+    assert set(called) == {"fetch_cisa_kev", "fetch_live_cve",
                            "fetch_google_news", "fetch_news_feed"}
 
 
 def test_the_other_kinds_fetch_everything_else(called):
     marag.gather_sources("is windows safe", vendors=["windows"], kinds=app_1.REDDIT_KINDS)
     assert "fetch_vendor_reddit" in called and "fetch_vendor_releases" in called
-    assert not {"fetch_cisa_kev", "fetch_circl_apple", "fetch_live_cve",
+    assert not {"fetch_cisa_kev", "fetch_live_cve",
                 "fetch_google_news", "fetch_news_feed"} & set(called)
 
 
@@ -65,7 +65,7 @@ KEV = {"title": "[CISA KEV] Microsoft Windows Print Spooler privilege escalation
        "url": "kev1", "date": "20261201", "cve_id": "CVE-2026-1111",
        "detail": "Microsoft Windows Print Spooler contains a privilege escalation flaw."}
 EMPTY = {"vendor_reddit": [], "gen_reddit": [], "gen_news": [], "gen_cve": [],
-         "gen_cisa": [], "gen_circl": [], "vendor_releases": [], "gen_releases": [],
+         "gen_cisa": [], "vendor_releases": [], "gen_releases": [],
          "gen_apple": [], "gen_llm": []}
 
 
