@@ -57,7 +57,7 @@ APPLE = {"title": "macOS Sequoia 15.7 security content", "subreddit": "Apple",
          "url": "apple1", "date": "20260910"}
 
 BUCKETS = {"vendor_reddit": [SUB], "gen_reddit": [], "gen_news": [NEWS],
-           "gen_cve": [], "gen_cisa": [KEV], "gen_circl": [],
+           "gen_cve": [], "gen_cisa": [KEV],
            "vendor_releases": [SHIPPED], "gen_releases": [],
            "gen_apple": [APPLE], "gen_llm": []}
 
@@ -151,7 +151,7 @@ def test_the_news_article_survives_into_the_answered_pool(monkeypatch, sourced):
 
 
 def test_an_advisory_feed_outage_is_recorded_and_blocks_safe(monkeypatch):
-    # The KEV/CIRCL fetchers used to swallow their own exceptions, so a dead
+    # The KEV fetcher used to swallow their own exceptions, so a dead
     # feed was indistinguishable from "no exploited CVE".
     monkeypatch.setattr(marag, "gather_sources", lambda *a, **k: dict(
         BUCKETS, outages=[("CISA KEV", TimeoutError("read timed out"))]))
