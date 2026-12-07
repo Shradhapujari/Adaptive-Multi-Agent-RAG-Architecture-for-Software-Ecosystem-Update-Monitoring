@@ -619,9 +619,11 @@ def _within(fn, default=_LATE, seconds: Optional[float] = None):
 # (live, 2026-12-06), and one `_gather` returns only when its slowest call
 # does, so together the step was dropped on nearly every question. Apple RSS
 # is in neither: this app has no panel for it (see `terminal_sources`).
-SECURITY_KINDS = frozenset({"cisa", "circl", "news"})
-REDDIT_KINDS = frozenset({"vendor_releases", "vendor_reddit", "releases", "cve",
-                          "llm", "reddit"})
+# "cve" (releasetrain's CVE query) fills the advisory pool beside KEV, so it
+# rides with the security feeds: in the Reddit half a late call dropped its
+# rows while only community evidence was marked unread.
+SECURITY_KINDS = frozenset({"cisa", "circl", "cve", "news"})
+REDDIT_KINDS = frozenset({"vendor_releases", "vendor_reddit", "releases", "llm", "reddit"})
 
 
 def terminal_sources(query: str, rewritten: str, already: list, kinds=None,
@@ -763,8 +765,8 @@ _UNCHECKED_BY_AGENT = {
     # block every `safe`; report them if press ever carries the K reports.
     "Vendor Reddit": {"community"}, "Live Reddit": {"community"},
     "Reddit CVE": {"community"},
-    # The shared fetch, split (`SECURITY_KINDS`): KEV and CIRCL are advisories;
-    # the Reddit half's own advisory feed is Reddit too ("Reddit CVE" above).
+    # The shared fetch, split (`SECURITY_KINDS`): KEV, CIRCL and the CVE query
+    # fill the advisory pool; the Reddit half holds no advisory feed.
     "Security feeds": {"cve"},
     "Shared sources": {"community"},
 }
@@ -1246,7 +1248,7 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
         community, (sec, sec_dropped), (shared, dropped), releases = timed_all(
             ("Community", lambda: union_fetch(community_fetch, phrasings, pool_limit, window),
              [], "Community"),
-            ("Security feeds (CISA KEV, CIRCL, news)",
+            ("Security feeds (CISA KEV, CVE, CIRCL, news)",
              shared_fetch(SECURITY_KINDS, "Security feeds"),
              (none_shared, []), "Security feeds"),
             ("Shared sources (Reddit, releases)",

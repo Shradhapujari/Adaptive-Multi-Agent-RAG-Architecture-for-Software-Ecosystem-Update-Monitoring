@@ -42,15 +42,17 @@ def called(monkeypatch):
 
 def test_the_security_kinds_fetch_only_the_security_feeds(called):
     marag.gather_sources("is windows safe", vendors=["windows"], kinds=app_1.SECURITY_KINDS)
-    assert set(called) == {"fetch_cisa_kev", "fetch_circl_apple", "fetch_google_news",
-                           "fetch_news_feed"}
+    # fetch_live_cve feeds the "cve" pool beside KEV: left in the Reddit half,
+    # a late Reddit call dropped those rows with only community marked unread.
+    assert set(called) == {"fetch_cisa_kev", "fetch_circl_apple", "fetch_live_cve",
+                           "fetch_google_news", "fetch_news_feed"}
 
 
 def test_the_other_kinds_fetch_everything_else(called):
     marag.gather_sources("is windows safe", vendors=["windows"], kinds=app_1.REDDIT_KINDS)
     assert "fetch_vendor_reddit" in called and "fetch_vendor_releases" in called
-    assert not {"fetch_cisa_kev", "fetch_circl_apple", "fetch_google_news",
-                "fetch_news_feed"} & set(called)
+    assert not {"fetch_cisa_kev", "fetch_circl_apple", "fetch_live_cve",
+                "fetch_google_news", "fetch_news_feed"} & set(called)
 
 
 def test_no_kinds_is_every_source_as_before(called):
