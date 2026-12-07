@@ -1763,7 +1763,7 @@ def _norm_url(u) -> str:
 
 
 def gather_sources(rewritten_query: str, original_query: str = "",
-                   vendors=(), union: bool = True, log=None) -> dict:
+                   vendors=(), union: bool = True, log=None, kinds=None) -> dict:
     """Fetch every live source, returned in named buckets.
 
     Lifted out of `RetrieverAgent.run` verbatim so the demo app can retrieve
@@ -1776,7 +1776,13 @@ def gather_sources(rewritten_query: str, original_query: str = "",
 
     Buckets rather than tiers: the caller decides how to tier and rank them.
     `log` takes the progress lines (the CLI passes `print`); None is silent.
+    `kinds` limits the fetch to those buckets' sources ("vendor_releases",
+    "vendor_reddit", or a general sink: "cisa", "news", ...); None is all of
+    them. The demo app fetches the security feeds apart from the Reddit ones,
+    so a dripping Reddit call cannot hold up CISA KEV.
     """
+    def want(kind):
+        return kinds is None or kind in kinds
     if log is None:
         log = lambda *_a, **_k: None  # noqa: E731
 
@@ -1789,14 +1795,15 @@ def gather_sources(rewritten_query: str, original_query: str = "",
     if target_date:
         log(f"  Date     : Detected → {target_date}")
 
-    if vendors:
+    if vendors and (want("vendor_releases") or want("vendor_reddit")):
         # Expand vendor to related subreddits for better coverage
         rel_calls, red_calls = [], []
         for v in vendors[:2]:  # max 2 vendors
             log(f"  Fetching : releasetrain.io/api/c/name/{v} ...")
-            rel_calls.append(lambda v=v: fetch_vendor_releases(v, limit=8, target_date=target_date))
+            if want("vendor_releases"):
+                rel_calls.append(lambda v=v: fetch_vendor_releases(v, limit=8, target_date=target_date))
             # Search all related subreddits for this vendor
-            subs_to_search = VENDOR_SUBREDDITS.get(v, [v])
+            subs_to_search = VENDOR_SUBREDDITS.get(v, [v]) if want("vendor_reddit") else []
             for sub in subs_to_search[:3]:
                 log(f"  Fetching : releasetrain.io/api/reddit/by-subreddit?q={sub} ...")
                 # Same rewrite-augments-search rule as the general sources
@@ -1853,6 +1860,7 @@ def gather_sources(rewritten_query: str, original_query: str = "",
         for v in list(vendors)[:1]:
             for site in NEWS_FEEDS:
                 _calls.append(("news", lambda s=site, v=v: fetch_news_feed(s, v, limit=1)))
+    _calls = [(sink, c) for sink, c in _calls if want(sink)]
     for (sink, _), r in zip(_calls, _gather([c for _, c in _calls])):
         _sinks[sink] += r
 

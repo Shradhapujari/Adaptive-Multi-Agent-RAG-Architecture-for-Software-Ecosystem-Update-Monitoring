@@ -615,7 +615,20 @@ def _within(fn, default=_LATE, seconds: Optional[float] = None):
     return _collect(_spawn(fn), default, seconds)
 
 
-def terminal_sources(query: str, rewritten: str, already: list):
+# The shared fetch in two steps under the one deadline. KEV answers in 0.2 s
+# and Google News in 0.4 s; releasetrain's Reddit query dripped for 5,629 s
+# (live, 2026-12-06), and one `_gather` returns only when its slowest call
+# does, so together the step was dropped on nearly every question. Apple RSS
+# is in neither: this app has no panel for it (see `terminal_sources`).
+# "cve" (releasetrain's CVE query) fills the advisory pool beside KEV, so it
+# rides with the security feeds: in the Reddit half a late call dropped its
+# rows while only community evidence was marked unread.
+SECURITY_KINDS = frozenset({"cisa", "cve", "news"})
+REDDIT_KINDS = frozenset({"vendor_releases", "vendor_reddit", "releases", "llm", "reddit"})
+
+
+def terminal_sources(query: str, rewritten: str, already: list, kinds=None,
+                     agent: str = "Shared sources"):
     """Every source the terminal retrieves from, in this app's pools.
 
     This app had three fetchers, all against releasetrain.io; the terminal has
@@ -639,6 +652,9 @@ def terminal_sources(query: str, rewritten: str, already: list):
     and a date and no version at all, so there is no release row to build. Its
     items are announcements, and this app has no panel that is about them.
 
+    `kinds` limits the fetch (`SECURITY_KINDS`, `REDDIT_KINDS`); a failure is
+    logged against `agent`.
+
     Returns `({"community": [...], "releases": [...], "cve": [...]}, dropped)`;
     the caller adds the drops to the run's screen log.
     """
@@ -651,12 +667,12 @@ def terminal_sources(query: str, rewritten: str, already: list):
         # wording, not the grounder's product names, which are catalogue
         # entries and do not always match the subreddit map's keys.
         src = marag.gather_sources(rewritten or query, original_query=query,
-                                   vendors=marag.extract_vendor(query))
+                                   vendors=marag.extract_vendor(query), kinds=kinds)
     except Exception as e:  # noqa: BLE001 -- a dead source list is not a dead run
         # Recorded, not swallowed: returning empty silently is indistinguishable
         # from "these sources had nothing", which is how a broken source list
         # would go on looking like a thin news day.
-        _record_fetch_error("Shared sources", e)
+        _record_fetch_error(agent, e)
         return {"community": [], "releases": [], "cve": []}, []
     # The advisory catalogues used to swallow their own outages, so a dead
     # CISA KEV feed read as "no exploited CVE" and the verdict came back safe.
@@ -749,7 +765,10 @@ _UNCHECKED_BY_AGENT = {
     # block every `safe`; report them if press ever carries the K reports.
     "Vendor Reddit": {"community"}, "Live Reddit": {"community"},
     "Reddit CVE": {"community"},
-    "Shared sources": {"cve", "community"},
+    # The shared fetch, split (`SECURITY_KINDS`): KEV and the CVE query
+    # fill the advisory pool; the Reddit half holds no advisory feed.
+    "Security feeds": {"cve"},
+    "Shared sources": {"community"},
 }
 
 
@@ -1222,16 +1241,31 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
         # back in the same call and are added to the CVE pool in step 4.
         # Each returns its rows instead of writing `results`: a step abandoned
         # at the deadline must not change the run when it finishes late.
-        community, (shared, dropped), releases = timed_all(
+        def shared_fetch(kinds, agent):
+            if source == "store":
+                return lambda: (none_shared, [])
+            return lambda: terminal_sources(query, rewritten, [], kinds=kinds, agent=agent)
+        community, (sec, sec_dropped), (shared, dropped), releases = timed_all(
             ("Community", lambda: union_fetch(community_fetch, phrasings, pool_limit, window),
              [], "Community"),
-            ("Shared sources (news, Reddit, CISA KEV)",
-             (lambda: (none_shared, [])) if source == "store"
-             else (lambda: terminal_sources(query, rewritten, [])),
+            ("Security feeds (CISA KEV, CVE, news)",
+             shared_fetch(SECURITY_KINDS, "Security feeds"),
+             (none_shared, []), "Security feeds"),
+            ("Shared sources (Reddit, releases)",
+             shared_fetch(REDDIT_KINDS, "Shared sources"),
              (none_shared, []), "Shared sources"),
             ("Release Notes",
              lambda: union_fetch(release_fetch, release_phrasings, pool_limit, window),
              [], "Release Notes"))
+        # Reddit half first, as one fetch ordered its buckets; a row both
+        # halves returned is kept once (an empty url is not an identity).
+        _seen: set = set()
+
+        def _fresh(d):
+            u = (d.get("url") or "").rstrip("/").lower()
+            return not u or not (u in _seen or _seen.add(u))
+        shared = {k: [d for d in shared[k] + sec[k] if _fresh(d)] for k in none_shared}
+        dropped = dropped + sec_dropped
         # The shared fetch no longer waits for the community rows, so the
         # posts both returned are dropped here instead of inside it.
         _have = {(d.get("url") or "").rstrip("/").lower() for d in community}
