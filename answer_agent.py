@@ -169,14 +169,17 @@ CITATION_RULE = (
     # verbatim as its answer to "Any issues reported by Reddit users this
     # week?" -- Edge, the flags symptom, the version and the KB number, over
     # sources about Chrome and Ubuntu. The guardrail caught the version; the
-    # KB id is not version-shaped and went through.
-    "Required shape — this is a FORMAT example only. Its wording, versions, KB "
-    "numbers and symptoms are invented and appear in no source: copy the "
-    "layout, never the content.\n"
-    "Users report two problems with the latest Edge update [S1].\n"
+    # KB id is not version-shaped and went through. Marking it invented was
+    # not enough: "Is lodash 4.17.20 safe?" still opened "The latest Edge
+    # update is not the question, but..." (2026-12-03). The example now holds
+    # placeholders only, so there is no product or symptom to copy.
+    "Required shape — this is a FORMAT example only; each <...> stands for "
+    "what the sources say, never for text to write out: copy the layout, "
+    "never the content.\n"
+    "<one sentence that answers the question> [S1].\n"
     "\n"
-    "1. Dark mode options were removed from edge://flags in 144.0.3719.82 [S2].\n"
-    "2. The default search engine was hijacked after KB5121767 [S1].\n"
+    "1. <first finding: what is wrong or changed, and the version that fixes it> [S2].\n"
+    "2. <second finding> [S1].\n"
     "Do not invent versions, dates, CVE numbers or symptoms: every issue you "
     "name must appear in a source. If the sources genuinely do not answer the "
     f"question, do not guess or explain: reply with exactly “{NOT_FOUND}”\n"
@@ -311,7 +314,14 @@ def _flaw(text: str, product: str) -> str:
     """ "Use after free in Performance in Google Chrome prior to 156..." ->
     "use after free in Performance": the flaw and its component, no boilerplate."""
     t = _KERNEL_LEAD.sub("", text or "")
-    t = re.split(r"\s+(?:prior to|before)\s+|\s+allow(?:ed|s)\s+", t, 1)[0]
+    # CISA KEV's house style: "Google Chromium V8 contains a type confusion
+    # vulnerability that allows ..." headlined as "google Chromium V8 contains
+    # ..." three times over ("What bugs were fixed in Chrome recently?").
+    t = re.sub(r"^(?:[A-Z][\w.-]*\s+){1,5}contains\s+(?:an?\s+)?", "", t)
+    # Mozilla's: "Use-after-free in the XML component. This vulnerability was
+    # fixed in Firefox 161, ..." ran on into the next flaw in the headline.
+    t = re.split(r"\s+(?:prior to|before)\s+|\s+allow(?:ed|s)\s+|\s+that\s+(?:could|can|may|allows?)\s+"
+                 r"|\.\s+(?=[A-Z])", t, 1)[0]
     if product:
         t = re.sub(rf"\s+in\s+(?:Google\s+)?{re.escape(product)}\b.*$", "", t, flags=re.I)
     t = _clean(t, 70).rstrip(".")
@@ -366,6 +376,7 @@ def newest_advisory_line(evidence) -> str:
 
 
 _BARE_URL = re.compile(r"\s*\S+://\S+\s*$")
+_NEWEST = re.compile(r"\b(?:latest|newest|most recent)\b", re.I)
 
 
 @dataclass
@@ -383,6 +394,7 @@ class Evidence:
     source: str = ""      # feed tag, e.g. cisa_kev -- the KEV column reads it
     severity: str = ""    # versionSeverity as the feed states it; never inferred
     legacy: bool = False  # a KEV entry added over a year ago (app_1._show_cve)
+    unaffected: str = ""  # asked version(s) NVD does not list (app_1._mark_unaffected)
     outside: bool = False  # an advisory dated outside the asked window (scope_to_window)
 
     def line(self, tag: str = "") -> str:
@@ -398,6 +410,8 @@ class Evidence:
             facts.append(f"dated {self.date}")
         if self.security:
             facts.append("SECURITY")
+        if self.unaffected:
+            facts.append(f"about other versions: does not affect {self.unaffected}")
         if self.outside:
             facts.append("OUTSIDE the time frame asked about")
         if self.sentiment:
@@ -496,7 +510,7 @@ def collect_evidence(results: Dict, per_kind: int = 4) -> List[Evidence]:
     releases = feeds.get("releases") or []
     held = feeds.get("decision_advisories") or []
     posts = feeds.get("cve") or []
-    # The CVE pool is mostly Reddit, but a CISA KEV or CIRCL row in it is an
+    # The CVE pool is mostly Reddit, but a CISA KEV row in it is an
     # advisory -- decide counts it as one, so the paragraph must too, or the
     # verdict's "10 advisories" reads against "5 advisories and 4 posts".
     from decide import ADVISORY
@@ -560,7 +574,7 @@ def collect_evidence(results: Dict, per_kind: int = 4) -> List[Evidence]:
             kind="advisory", title=title, detail=_clean(c.get("detail", "")),
             url=c.get("url", ""), date=date, security=True,
             source=c.get("source", ""), severity=str(c.get("versionSeverity") or ""),
-            legacy=bool(c.get("legacy")),
+            legacy=bool(c.get("legacy")), unaffected=str(c.get("unaffected") or ""),
         ))
 
     for c in [c for c in posts if not is_kev(c)][:per_kind]:
@@ -828,10 +842,20 @@ def order_for_question(evidence: List[Evidence], query: str) -> List[Evidence]:
     Windows update pages, and the answer used only the post (3 of 3 runs;
     pages first, 3 of 3 used them). The thread's top comment stays first.
     Order within a kind is kept, except that a break/crash question reads
-    the web pages reporting a problem first."""
+    the web pages reporting a problem first, and a latest/newest question
+    reads the newest of each kind first."""
+    from datetime import date
     from graph import _BREAK_WORDS
+    from temporal import _parse_date
     rank = {k: i for i, k in enumerate(_KIND_ORDER.get(_focus(query), _DEFAULT_ORDER))}
     broke = bool(_BREAK_WORDS.search(query or ""))
+    # "What is the latest CVE for Linux?" handed the model ten advisories in
+    # feed order, [S1] dated 2026-11-20 and the 2026-12-03 one [S2] (sweep 8,
+    # 2026-12-03). Newest first, undated last; sorted() is stable, so the kind
+    # order below still decides first.
+    if _NEWEST.search(query or ""):
+        evidence = sorted(evidence, key=lambda e: _parse_date(e.date or "") or date.min,
+                          reverse=True)
     # "What broke in September?" got a KB/build page and a fix-count roundup
     # ahead of the page saying "AMD cards still crash", and answered from them.
     # Within the web pages, one that reports a problem goes first.
@@ -857,8 +881,13 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
     top = next((e for e in evidence if e.kind == "answer"), None)
     said = (f"The top-voted Reddit answer to this question says "
             f"\u201c{_clean(top.detail, 300)}\u201d [{top.label}].") if top else ""
-    adv = [e for e in evidence if e.kind == "advisory" and not e.legacy and not e.outside]
-    far = [e for e in evidence if e.kind == "advisory" and not e.legacy and e.outside]
+    # Newest first, undated last: "What is the latest Linux CVE?" listed ten in
+    # feed order -- Nov 20, Dec 3, Nov 30, Sep 24 -- (sweep 8, 2026-12-03).
+    from datetime import date
+    from temporal import _parse_date
+    adv = sorted((e for e in evidence if e.kind == "advisory" and not e.legacy and not e.unaffected and not e.outside),
+                 key=lambda e: _parse_date(e.date or "") or date.min, reverse=True)
+    far = [e for e in evidence if e.kind == "advisory" and not e.legacy and not e.unaffected and e.outside]
     where = window_note or "the time asked about"
     far_cited = _join([f"\u201c{e.title}\u201d [{e.label}]" for e in far]) if far else ""
     far_said = ("" if not far else
@@ -881,6 +910,7 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
     rel = [e for e in evidence if e.kind == "release"]
     sec = [e for e in rel if e.security]
     old = [e for e in evidence if e.kind == "advisory" and e.legacy]
+    other = [e for e in evidence if e.kind == "advisory" and e.unaffected and not e.legacy]
     cve = [e for e in evidence if e.kind == "cve"]
     com = [e for e in evidence if e.kind == "community"]
     web = [e for e in evidence if e.kind == "web"]
@@ -935,6 +965,13 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
     elif focus in ("version", "date") or not (pages or com):
         parts.append(f"No release notes matched this question{scope}.")
 
+    newest = _parse_date(adv[0].date or "") if adv else None
+    if newest and focus == "cve" and _NEWEST.search(query):
+        new = [e for e in adv if _parse_date(e.date or "") == newest]
+        security.append(
+            f"The newest advisory is “{new[0].title}” [{new[0].label}], dated {newest.isoformat()}."
+            if len(new) == 1 else
+            f"The newest advisories, dated {newest.isoformat()}, are {listed(new)}.")
     if adv:
         security.append(f"On the security side, {len(adv)} advisory record(s) "
                      f"apply: {listed(adv)}.")
@@ -945,6 +982,9 @@ def deterministic_paragraph(query: str, evidence: List[Evidence],
     if old:
         security.append(f"{len(old)} older advisory record(s), on CISA's exploited list for "
                      f"over a year, are history, not a reason to patch now: {listed(old)}.")
+    if other:
+        security.append(f"{len(other)} advisory record(s) about other versions, "
+                     f"not {other[0].unaffected}, do not apply: {listed(other)}.")
 
     if cve:
         # Deliberately a separate sentence and a separate count: a Reddit
@@ -1039,9 +1079,9 @@ def unresolved_products(query: str, results: Dict) -> List[str]:
     * the leftover word is not one of the products `fetch_union` knows by
       name, because a known product the catalog missed is a catalog problem,
       not an unresolvable vendor;
-    * the word carries a version number.
+    * the word carries a version number, or no retrieved source mentions it.
 
-    That last one is what keeps this from declining ordinary questions.
+    The version is what keeps this from declining ordinary questions.
     `product_terms` is a *fetch* heuristic: its fallback rule takes any
     capitalised non-initial word as a product name, which is right when the
     cost of being wrong is one extra search phrasing. Refusing to answer
@@ -1052,10 +1092,12 @@ def unresolved_products(query: str, results: Dict) -> List[str]:
     version number after them; unrecognised products, which is the case this
     gate exists for, almost always do.
 
-    So "Is Blorptastic 9 out?" still declines and "Is Blorptastic out?" no
-    longer does. That is the intended direction: answering a question about an
-    unknown product from whatever the sources returned is a smaller failure
-    than refusing a question the system can answer.
+    Without a version, the word still declines when nothing retrieved names it:
+    then no answer can be about it. "Is Blorptastic out?" answered "Blorptastic
+    is not out" from osTicket and Apache Camel advisories (demo sweep 8,
+    2026-12-03). Months, weekdays, the sources this app reads and words of two
+    letters or fewer ("I", "X") never take this branch, so "the Tuesday patch"
+    is still answered even when no source says "Tuesday".
 
     A question that names no product — "what are the 3 latest updates?" —
     yields nothing here either. Naming nothing and naming something
@@ -1071,9 +1113,42 @@ def unresolved_products(query: str, results: Dict) -> List[str]:
     if not vendor.catalog_is_full():
         return []
     from fetch_union import _KNOWN_PRODUCTS, product_terms
+    seen = _pool_text(results)
     return [t for t in product_terms(query)
             if t.lower() not in _KNOWN_PRODUCTS
-            and re.search(_VERSIONED.format(re.escape(t)), query, re.I)]
+            and (re.search(_VERSIONED.format(re.escape(t)), query, re.I)
+                 or (len(t) > 2 and t.lower() not in _NEVER_PRODUCTS
+                     and not re.search(rf"\b{re.escape(t)}\b", seen, re.I)))]
+
+
+# ponytail: hand list of capitalised words that are never the product asked
+# about; widen it when another one is declined.
+_NEVER_PRODUCTS = {
+    "january", "february", "march", "april", "may", "june", "july", "august",
+    "september", "october", "november", "december", "monday", "tuesday",
+    "wednesday", "thursday", "friday", "saturday", "sunday",
+    "reddit", "nvd", "osv", "cisa", "duckduckgo",
+}
+
+
+# The keys that hold retrieved documents. Not every list in `results`:
+# `fetch_phrasings` are the question's own rewrites, and always name the word.
+_DOC_KEYS = ("releases", "decision_advisories", "cve", "community", "web",
+             "top_comment", "thread")
+
+
+def _pool_text(results: Dict) -> str:
+    """Every string field of every retrieved document, as one haystack."""
+    def walk(v):
+        if isinstance(v, str):
+            yield v
+        elif isinstance(v, dict):
+            for x in v.values():
+                yield from walk(x)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                yield from walk(x)
+    return " ".join(walk([results.get(k) for k in _DOC_KEYS]))
 
 
 def scope_to_window(evidence: List[Evidence], results: Dict) -> Tuple[List[Evidence], str, bool]:
@@ -1181,6 +1256,18 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
                                    "sentence, then list the most recent sources as numbered "
                                    "findings, each with its date and its citation"
                                    if none_inside else "")
+    # A package OSV cleared has one fact to report, and it is stated by rule.
+    # llama3.1 turned "OSV: no known advisories against lodash 4.18.1" into
+    # "The lodash npm is safe" -- version and "known" gone (sweep 7, 2026-12-01).
+    live = results.get("live") or {}
+    if (live.get("kind") == "package_safety" and live.get("answer_only") and len(evidence) == 1
+            and evidence[0].label.startswith("OSV - ")
+            and "OSV: no known advisories against" in evidence[0].detail):
+        e = evidence[0]
+        return PresentedAnswer(
+            f"No known vulnerabilities: OSV lists no advisories against {e.title} [{e.label}].",
+            "rule-based", note="OSV found no advisories — stated as OSV states it, no model call",
+            evidence=evidence)
     spec = _resolve_spec(model_spec)
     rejections: List[str] = []
 

@@ -36,6 +36,8 @@
     "linux": {"owner": "Linux kernel maintainers", "kev_vendors": ["linux"], "kev_products": ["kernel"]},
     "openssl": {"owner": "OpenSSL Project", "kev_vendors": ["openssl"]},
     "docker": {"owner": "Docker", "kev_vendors": ["docker"]},
+    "react": {"owner": "Meta", "kev_vendors": ["meta", "facebook"]},
+    "express": {"owner": "OpenJS Foundation", "kev_vendors": ["openjs foundation", "expressjs"]},
     "python": {"owner": "Python Software Foundation", "kev_vendors": ["python", "python software foundation"],
       "not_this_product": ["python packaging authority"],
       "nvd_keywords": ["cpython"]
