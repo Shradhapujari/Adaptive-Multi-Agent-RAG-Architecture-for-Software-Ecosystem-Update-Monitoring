@@ -2887,7 +2887,7 @@ def _mark_unaffected(rows: list, names, asked, lookups: int = 5) -> None:
     the affected ones; the verdict then leaves it out (decide) and the
     paragraph says it does not apply. NVD rows carry their own entries; others
     are looked up when the text does not settle it, at most `lookups` of them.
-    NVD saying affected wins over the text. Unknown -- no entry or bound for
+    Either one saying affected keeps the row counting. Unknown -- no entry or bound for
     the product, no parse, a failed lookup -- keeps the row counting."""
     import nvd
     if not asked or not names:
@@ -2904,8 +2904,10 @@ def _mark_unaffected(rows: list, names, asked, lookups: int = 5) -> None:
                 lookups -= 1
                 cpe = nvd.lookup_cpes(m.group(0).upper())
         if cpe:
-            said = [a if a is not None else t
-                    for a, t in zip((nvd.affects(cpe, n, v) for n, v in pairs), said)]
+            # Either source saying affected keeps the row: NVD's CPE list can
+            # be partial ("Node.js before 18.20.1, 20.x before 20.12.1" filed
+            # under 18.20.0 alone), and the text can miss a branch NVD lists.
+            said += [nvd.affects(cpe, n, v) for n, v in pairs]
         if clear(said):
             r["unaffected"] = ", ".join(asked)
 

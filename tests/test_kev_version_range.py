@@ -199,3 +199,13 @@ def test_an_inclusive_bound_covers_its_whole_line():
     assert app_1._text_affects("In CPython 3.13 and earlier, ...", "cpython", "3.13.5") is True
     assert app_1._text_affects("OpenSSL 3.0.0 through 3.1, ...", "openssl", "3.1.9") is True
     assert app_1._text_affects("OpenSSL 3.0.0 through 3.1, ...", "openssl", "3.2.0") is False
+
+
+def test_the_text_saying_affected_beats_nvd_saying_not():
+    # NVD's CPE list for a CVE can be partial: here it lists node.js 18.20.0
+    # only, while the text bounds the 20.x line too. 20.5.0 is affected by the
+    # text, so NVD's "not listed" must not clear the row.
+    t = "Node.js before 18.20.1, 20.x before 20.12.1 allow request smuggling."
+    row = {**_nvd_text_row(t), "cpe": [{"product": "node.js", "version": "18.20.0"}]}
+    app_1._mark_unaffected([row], ["node.js"], ["20.5.0"])
+    assert "unaffected" not in row
