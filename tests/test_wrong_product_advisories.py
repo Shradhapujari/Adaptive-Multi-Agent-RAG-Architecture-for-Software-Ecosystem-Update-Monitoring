@@ -403,3 +403,34 @@ def test_identified_in_another_product_is_still_not_this_one():
             "The reported GitHub issue was closed.")
     assert _verdict([_nvd(text)], "github",
                     q="Any security vulnerabilities in GitHub?") != "patch_urgently"
+
+
+# With no KEV owner on file, a row counts when every word of the product name
+# appears in its vendor and product fields. "react" matched React Native's CLI
+# and "express" matched Mitel's MiVoice Business Express: "Is express 4.17.0
+# safe?" answered "not safe" over CVE-2022-26143 and "Is react 16.0.0 safe?"
+# said Patch now partly on CVE-2025-11953 (2026-12-03). Over the live KEV
+# catalogue, react's only own row is Meta's React Server Components, and
+# express has none.
+@pytest.mark.parametrize("vendor_project, product, desc, asked", [
+    ("React Native Community", "CLI",
+     "React Native Community CLI contains an OS command injection vulnerability.", "react"),
+    ("Mitel", "MiCollab, MiVoice Business Express",
+     "A vulnerability has been identified in MiCollab and MiVoice Business Express.", "express"),
+])
+def test_a_library_name_inside_another_products_name_is_not_its_kev_row(vendor_project, product, desc, asked):
+    assert not decide.kev_owns(_kev(vendor_project, product, desc), [asked])
+
+
+def test_react_keeps_its_own_kev_row():
+    row = _kev("Meta", "React Server Components",
+               "Meta React Server Components contains a remote code execution vulnerability.")
+    assert decide.kev_owns(row, ["react"])
+
+
+def test_a_react_native_library_is_not_a_react_advisory():
+    # Live NVD, 2026-12-03: with React's owner on file, the capitalised
+    # vendor-and-product before "React" marks it as someone else's.
+    text = ("A prototype pollution vulnerability in Software Mansion React Native Worklets "
+            "before 0.12.2 allows an attacker-controlled object to modify Object.prototype.")
+    assert _verdict([_nvd(text)], "react", q="Is React safe to update?") != "patch_urgently"

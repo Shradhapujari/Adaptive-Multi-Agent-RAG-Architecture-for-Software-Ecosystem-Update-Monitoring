@@ -29,6 +29,7 @@ __all__ = ["looks_yesno", "asks_yesno", "stance", "tally", "verdict_line",
 
 THREAD_API = "https://releasetrain.io/api/reddit/"
 QUESTIONS_API = "https://releasetrain.io/api/reddit/query/questions"
+_OPENING = 500  # characters of a post body that can carry its question (find_thread)
 
 # An auxiliary opener, or the "anyone else" that carries the same shape. Real
 # posts rarely open on the auxiliary -- "guys did the latest update..." -- so a
@@ -384,7 +385,11 @@ def find_thread(question: str, pool: int = 100, timeout: int = 20,
     scheduled for weekends?". The winner has to carry one of the question's
     own subject words in its title or its body -- the body matters, because
     "fedora update" is a bare title whose question ("delete", "kernel",
-    "grub") lives in `author_description`. No subject word, no thread.
+    "grub") lives in `author_description`. No subject word, no thread. Only
+    the body's opening counts: a question post asks its question up front, and
+    a word thousands of characters into a long post is a mention in passing --
+    "safer" 6,263 characters into a Firefox rant, "what broke" closing a
+    LineageOS changelog, both quoted as the answer (demo sweep 8, 2026-12-03).
 
     `must_name` asks the winner to name the product itself, as a whole word.
     A subreddit match is not enough: r/linux's "SuperTux v0.7.0.1 ... released:
@@ -415,8 +420,10 @@ def find_thread(question: str, pool: int = 100, timeout: int = 20,
     if not best:
         return None
     if must_mention:
+        # ponytail: fixed cut; measure where real question posts state the
+        # question if one is lost past it.
         text = (str(best[0].get("title", "")) + " "
-                + str(best[0].get("author_description") or "")).lower()
+                + str(best[0].get("author_description") or "")[:_OPENING]).lower()
         if not any(str(w).lower() in text for w in must_mention):
             return None
     if must_name:

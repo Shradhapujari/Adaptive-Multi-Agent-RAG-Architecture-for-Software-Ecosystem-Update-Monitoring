@@ -64,3 +64,73 @@ def test_the_failure_may_follow_in_a_later_line():
               "Authenticator app that prevented iPhone users from accessing their accounts "
               "[Community - entARABI, Tue, 01 De].")
     assert "denied_failure" in codes(answer, ev=[news])
+
+
+# Demo sweep 8 (2026-12-03): "Did anything break after the Tuesday patch?" got
+# "The Tuesday patch did not break anything. [Community - The Register, Wed, 11
+# No]" -- an all-clear from one title-only news item that says no such thing.
+# The run's pool was not saved; the title below stands in for it.
+REG = Evidence(label="Community - The Register, Wed, 11 No", kind="community",
+               title="Microsoft fixes dozens of flaws in November Patch Tuesday", detail="")
+TQ = "Did anything break after the Tuesday patch?"
+
+
+@pytest.mark.parametrize("answer", [
+    "The Tuesday patch did not break anything. [Community - The Register, Wed, 11 No]",
+    "1. The Tuesday patch did not break anything. [Community - The Register, Wed, 11 No]",
+    "No, the November update didn't break anything [Community - The Register, Wed, 11 No].",
+])
+def test_an_all_clear_no_source_states_fails(answer):
+    assert "unsourced_all_clear" in codes(answer, TQ, [REG])
+
+
+@pytest.mark.parametrize("answer,ev", [
+    # A source that itself says nothing broke grounds the all-clear.
+    ("The Tuesday patch did not break anything. [Community - The Register, Wed, 11 No]",
+     [Evidence(label="Community - The Register, Wed, 11 No", kind="community",
+               title="November Patch Tuesday didn't break anything, for once", detail="")]),
+    ("The Tuesday patch did not break anything. [Community - The Register, Wed, 11 No]",
+     [Evidence(label="Community - The Register, Wed, 11 No", kind="community",
+               title="Patch Tuesday", detail="No reports of breakage so far this month.")]),
+    # Saying the sources are silent is not an all-clear.
+    ("The sources do not report anything breaking after the Tuesday patch. "
+     "[Community - The Register, Wed, 11 No]", [REG]),
+])
+def test_a_sourced_all_clear_or_a_plain_gap_passes(answer, ev):
+    assert "unsourced_all_clear" not in codes(answer, TQ, ev)
+
+
+def test_a_partial_denial_with_the_failure_after_is_not_an_all_clear():
+    answer = "The update does not crash on every iPhone, but it crashes on iOS 27." + CITE
+    assert "unsourced_all_clear" not in codes(answer, "Does the Google Authenticator update crash?")
+
+
+# Live 2026-12-06: "Did the latest Chrome update break extensions?" got
+# "Extensions were not directly broken by the latest Chrome update, but users
+# report several problems ... including hidden browser extensions". "were not",
+# the adverb, and "broken" for the question's "break" each kept the check off.
+CHROME_Q = "Did the latest Chrome update break extensions?"
+CHROME = [Evidence(label="Community - r/chrome, 2026-02-11", kind="community",
+                   title="Newest Chrome Update broke it entirely.", detail=""),
+          Evidence(label="Community - r/chrome, 2025-11-22", kind="community",
+                   title="Chrome 142 has hidden browser extensions help me", detail=""),
+          Evidence(label="Community - r/chrome, 2025-12-08", kind="community",
+                   title="Lots of problems since updating to Chrome 142.0.7444.171", detail="")]
+
+
+@pytest.mark.parametrize("answer", [
+    "Extensions were not directly broken by the latest Chrome update, but users report several "
+    "problems with the latest update, including hidden browser extensions and various issues since "
+    "updating to Chrome 142.0.7444.171 [Community - r/chrome, 2025-11-22] [Community - r/chrome, 2025-12-08].",
+    "The latest Chrome update did not break extensions. [Community - r/chrome, 2025-11-22]",
+    "Extensions aren't broken by the update. [Community - r/chrome, 2025-11-22]",
+])
+def test_an_unsourced_all_clear_in_other_words_fails(answer):
+    assert "unsourced_all_clear" in codes(answer, CHROME_Q, CHROME)
+
+
+def test_a_source_that_says_not_broken_grounds_it():
+    ev = [Evidence(label="Community - r/chrome, 2026-12-01", kind="community",
+                   title="Update went fine, extensions not broken here", detail="")]
+    answer = "Extensions were not broken by the update. [Community - r/chrome, 2026-12-01]"
+    assert "unsourced_all_clear" not in codes(answer, CHROME_Q, ev)
