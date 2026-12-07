@@ -216,16 +216,33 @@ _OWNER_CUT = re.compile(r"\b(?:on|for|by)\b", re.I)
 # Node.js", "the foo Node.js driver", "a WordPress plugin". The product token
 # is there, but another vendor owns the affected artifact. "Linux Foundation
 # Magma" and "the Linux builds of hMailServer" are the same shape. So is one
-# app built on it: "The Malcolm kiosk Flask application exposes ..." said
-# Patch now on "Is the flask package safe to use?" (2026-12-02), and the
-# Android CNAs file third-party apps as "The Android application ...". The
-# singular only: "Spring applications that ... may be vulnerable" is Spring's
-# own advisory, every app on the framework exposed. Live NVD, 17 products,
-# 880 rows: 10 change owner, all third-party apps.
+# app built on it (`_third_party_app`): "The Malcolm kiosk Flask application
+# exposes ..." said Patch now on "Is the flask package safe to use?"
+# (2026-12-02), and the Android CNAs file third-party apps as "The Android
+# application ...". The singular only: "Spring applications that ... may be
+# vulnerable" is Spring's own advisory, every app on the framework exposed.
 _COMPONENT_AFTER = re.compile(
     r"\s*(?:connectors?|drivers?|modules?|packages?|plugins?|extensions?|add-?ons?"
-    r"|sdks?|application|app|bindings?|wrappers?|adapters?|foundation"
+    r"|sdks?|bindings?|wrappers?|adapters?|foundation"
     r"|(?:builds?|installers?)\s+of)\b", re.I)
+
+# "app"/"application" is a third party's only in two shapes: after another
+# vendor's name ("The Malcolm kiosk Flask application", "Xiaomi Mi Browser
+# Android Application") or before the app's own name ("The Android application
+# \"Tokyo Fire Department Official App\""). "The Zoom app for Windows before
+# 6.2.10" and "Microsoft Teams app" are the product's own: discounting every
+# "X app" dropped them, a false green on "Is Zoom safe?".
+_APP_AFTER = re.compile(r"\s*(?:application|app)\b", re.I)
+_APP_NAMED = re.compile(r"\s*[\"'\u201c(]")
+_APP_LEAD = re.compile(r"\b(?:the|an?|in|of|to|via|with|within|and)\b|,")
+
+
+def _third_party_app(head: str, start: int, end: int) -> bool:
+    m = _APP_AFTER.match(head, end)
+    if not m:
+        return False
+    lead = _APP_LEAD.split(head[:start])[-1].split()
+    return len(lead) >= 2 or bool(_APP_NAMED.match(head, m.end()))
 
 # Hand-curated per-product exclusions (data/vendor_kb.json): names that appear
 # in a product's advisory subjects without the product owning the advisory.
@@ -313,7 +330,8 @@ def _owns(segment: str, vtoks: set, exclude: Sequence[str] = ()) -> bool:
         # advisories in the 2026-11-21 demo sweep.
         for m in re.finditer(r"(?<![a-z0-9_./@-])" + re.escape(v)
                              + r"(?![a-z0-9_/@-]|\.[a-z0-9])", head):
-            if head[:m.start()].endswith("/") or _COMPONENT_AFTER.match(head, m.end()):
+            if (head[:m.start()].endswith("/") or _COMPONENT_AFTER.match(head, m.end())
+                    or _third_party_app(head, m.start(), m.end())):
                 continue
             return True
     return False

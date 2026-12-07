@@ -561,3 +561,20 @@ def test_applications_in_the_plural_are_the_frameworks_own_advisory():
             "derived from untrusted input may be vulnerable to a denial of service. CVE-2026-50004")
     d = D.decide([_d(1, "nvd", text[:60], text)], "Is Spring safe to use?", ["spring"])
     assert d.obligations["advisory_with_cve"], d.rationale
+
+
+# The product's own app is the product's advisory: only "app"/"application"
+# after another vendor's name ("The Malcolm kiosk Flask application") or before
+# the app's own name ("The Android application \"Tokyo ...\"") is a third
+# party's. Reading every "X app" as a component dropped Zoom's own CVE.
+@pytest.mark.parametrize("vendor, text", [
+    ("zoom", "The Zoom app for Windows before 6.2.10 allows local privilege escalation. CVE-2026-50010"),
+    ("zoom", "The Zoom app allows an authenticated user to escalate privileges. CVE-2026-50011"),
+    ("teams", "Microsoft Teams app for Windows allows spoofing over a network. CVE-2026-50012"),
+    ("signal", "The Signal app for Android before 7.20 leaks attachments. CVE-2026-50013"),
+    ("zoom", "Improper input validation in the Zoom app may allow escalation. CVE-2026-50014"),
+])
+def test_the_products_own_app_is_its_advisory(vendor, text):
+    pool = [_d(1, "nvd", text[:60], text)]
+    d = D.decide(pool, f"Is {vendor} safe?", [vendor])
+    assert d.obligations["advisory_with_cve"], text
