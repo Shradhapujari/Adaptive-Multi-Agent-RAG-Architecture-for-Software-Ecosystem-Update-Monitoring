@@ -31,6 +31,7 @@ import re
 import time
 from typing import List, Optional, Tuple
 
+import graph
 import guardrail
 
 # Off unless MARAG_WEB_FALLBACK=1. A live web read in a frozen benchmark is
@@ -238,7 +239,9 @@ def trusted(query: str, vendors, limit: int = MAX_RESULTS) -> Tuple[List[dict], 
     if not available():
         return [], {"backend": False, "n": 0, "used": False, "hosts": list(allowed)}
     month = _date.today().strftime("%B %Y")
-    explain = bool(_EXPLAIN.search(query or ""))
+    # "Why is Chrome vulnerable to CVE-..." is still a security question: it
+    # wants the newest advisory, not the question's own search rank.
+    explain = bool(_EXPLAIN.search(query or "")) and graph.asks(query) != "cve"
     scoped = query if explain else f"{named[0]} security fixes {month}" if own else ""
     searches = ([f"{scoped} site:{own[0]}"] if own else []) + [query]
     docs, seen, errs = [], set(), []

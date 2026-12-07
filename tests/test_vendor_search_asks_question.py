@@ -48,3 +48,21 @@ def test_an_explanatory_answer_keeps_search_rank_not_date_order(monkeypatch):
     monkeypatch.setattr(websearch, "_ddg", lambda q, *a, **k: hits if "site:" in q else [])
     docs, _ = websearch.trusted("What changed in Python 3.13?", ["python"])
     assert "whatsnew" in docs[0]["url"]
+
+
+@pytest.mark.parametrize("q, vendor", [("Why is Chrome 131 vulnerable to CVE-2026-1234?", "chrome"),
+                                       ("What changed in the Firefox 161 security fix?", "firefox")])
+def test_a_security_question_with_why_or_changed_still_searches_the_months_fixes(asked, q, vendor):
+    websearch.trusted(q, [vendor])
+    assert asked[0].startswith(f"{vendor} security fixes ")
+
+
+def test_a_security_question_with_why_keeps_newest_first(monkeypatch):
+    hits = [{"title": "Stable Channel Update", "body": "Oct 1, 2026 · Security fixes.",
+             "href": "https://chromereleases.googleblog.com/2026/10/old.html"},
+            {"title": "Stable Channel Update", "body": "Dec 2, 2026 · Security fixes.",
+             "href": "https://chromereleases.googleblog.com/2026/12/new.html"}]
+    monkeypatch.setattr(websearch, "available", lambda: True)
+    monkeypatch.setattr(websearch, "_ddg", lambda q, *a, **k: hits if "site:" in q else [])
+    docs, _ = websearch.trusted("Why is Chrome 131 vulnerable to CVE-2026-1234?", ["chrome"])
+    assert "2026/12/new" in docs[0]["url"]
