@@ -87,3 +87,6 @@ def fresh_live_reddit_page():
     marag = sys.modules.get("multiagent_rag_v3")
     if marag is not None and hasattr(marag, "_live_reddit_page"):
         marag._live_reddit_page.cache_clear()
+    # Same for the per-subreddit page, kept ten minutes.
+    if marag is not None and hasattr(marag, "_SUBREDDIT_PAGES"):
+        marag._SUBREDDIT_PAGES.clear()

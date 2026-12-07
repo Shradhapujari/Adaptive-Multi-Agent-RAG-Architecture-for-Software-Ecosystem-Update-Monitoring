@@ -26,6 +26,7 @@ from typing import List, Optional, Sequence, Tuple
 
 import graph
 import intent
+import temporal
 import websearch
 
 KINDS = ("package_safety", "down_now", "incident", "eol", "compare", "compat", "howto",
@@ -66,6 +67,28 @@ _PKG_CUE = re.compile(r"\b(?:package|library|module|npm|pip|pypi)\b", _I)
 _SAFETY = re.compile(r"\b(?:safe|unsafe|vulnerab\w*|secure|malicious|compromised|backdoor\w*|cves?)\b", _I)
 _DOWN = re.compile(r"\b(?:is|are)\b.*\bdown\b|\bdown (?:right )?now\b|\bnot (?:working|loading)\b", _I)
 _INCIDENT = re.compile(r"\b(?:outages?|incidents?|went down|was down|disruptions?|downtime)\b", _I)
+# One clause: up to a sentence end. A dot inside a name ("1.1.1.1",
+# "Outlook.com") does not end it.
+_CLAUSE = r"(?:[^.?!]|\.(?=\w))"
+# "Why did AWS go down?", "Why was GitHub down in 2018?": the past tense with
+# words between. Gated in _service_down.
+_WENT_DOWN = re.compile(r"\b(?:go|gone|went|was|were|been)\b" + _CLAUSE + r"{0,40}?\bdown\b", _I)
+# A phrasal "slow down" / "shutting down" is a machine after an update, not a
+# service outage: left to the feed path.
+_PHRASAL_DOWN = re.compile(r"\b(?:slow|shut|break|broke|back|turn|count|calm|cool|wind|scal|cut"
+                           r"|let|put|tone|narrow|track|hunt|pin|boil|close|lock)\w*\s+down\b", _I)
+# "my push", "our site": one user's problem, not the vendor's outage.
+_OWN = re.compile(r"\b(?:my|our|mine|i|i'm|we)\b", _I)
+# "Why did Git operations fail on GitHub in November 2025?": a past failure.
+# "What happened with CrowdStrike in July 2024?" needs the date right after the
+# name: "What happened to Microsoft's stock in 2024?" is not an outage.
+_PAST_FAILURE = re.compile(r"\b(?:did|was|were)\b" + _CLAUSE + r"*\b(?:fail\w*|break|broke|broken"
+                           r"|stop(?:ped)? working|crash\w*)\b"
+                           r"|\bwhat happened (?:with|to) (?:the )?[\w.]+(?: [\w.]+)? (?:in|on|during)\b", _I)
+# A stated date: a year or a month name. "recently" is not one: "What happened
+# to Microsoft recently?" is news. "may" counts only before a day or year.
+_STATED_DATE = re.compile(r"\b(?:19|20)\d\d\b|\bmay \d|\b(?:"
+                          + "|".join(m for m in temporal._MONTHS if m != "may") + r")\b", _I)
 _EOL = re.compile(r"\bend[- ]of[- ]life\b|\beol\b|\bstill supported\b|\bend of support\b"
                   r"|\bsupport(?:ed)? (?:until|ends?)\b", _I)
 _CHOOSE = re.compile(r"\bshould i (?:use|pick|choose|go with|learn)\b.*\bor\b"
@@ -73,6 +96,12 @@ _CHOOSE = re.compile(r"\bshould i (?:use|pick|choose|go with|learn)\b.*\bor\b"
 # "Postgres or MySQL for a new project?": two capitalised names either side of "or".
 _A_OR_B = re.compile(r"\b[A-Z][\w.+#-]* or [A-Z][\w.+#-]*")
 _COMPAT = re.compile(r"\bcompatib\w*|\bworks? with\b|\bdoes \S+(?: \S+)? support\b", _I)
+# Two catalog products and how they sit together: "Does Docker work on macOS?",
+# "macOS plus Docker", "Will macOS 26 break Docker Desktop?". Read only when
+# grounding found two products, so "works on my machine" is not one. No bare
+# "with"/"and": "Any issues with Chrome and Firefox?" asks about each.
+_PAIR_COMPAT = re.compile(r"\b(?:on|plus|under|together|alongside|work\w*|run(?:s|ning)?"
+                          r"|break\w*|broke\w*|support\w*)\b", _I)
 _HOWTO = re.compile(r"\bhow (?:do|can|to|should)\b|\berror\b|\bfix\b|\bexception\b|\bfailed\b", _I)
 _ERRNO = re.compile(r"\bE[A-Z]{3,}\b")          # EACCES, ENOENT: case-sensitive
 # "Is zoom better or teams?": lowercase names slip past _A_OR_B.
@@ -126,7 +155,9 @@ def package_ref(query: str) -> Optional[Tuple[str, Optional[str], Optional[str]]
     for rx in (_INSTALL, _BEFORE_CUE, _IS_VERSIONED):
         for m in rx.finditer(query):
             cand = m.group(m.lastindex).lower()
-            if cand not in _NOT_A_NAME:
+            # "Is lodash 4.17.20 npm safe?": the word before the cue is the
+            # version; the name is found by _IS_VERSIONED instead.
+            if cand not in _NOT_A_NAME and not re.fullmatch(r"v?\d+(?:\.\d+)*", cand):
                 name = cand
                 break
         if name:
@@ -136,6 +167,23 @@ def package_ref(query: str) -> Optional[Tuple[str, Optional[str], Optional[str]]
     after = query[query.lower().index(name) + len(name):]
     v = _VERSION.search(after)
     return name, _ecosystem(query), v.group(1) if v else None
+
+
+def _service_failed(q: str) -> bool:
+    """A past failure at a service with its own incident source, at a stated
+    time or in a named region, not the asker's own, with no update in the question (an update
+    keeps the verdict)."""
+    return bool(_PAST_FAILURE.search(q) and incident_product(q)
+                and (_STATED_DATE.search(q) or _region_vendor(q))
+                and not _UPDATE_CUE.search(q) and not _OWN.search(q))
+
+
+def _service_down(q: str) -> bool:
+    """A past "went down" at a known service or at a stated time. Not a
+    phrasal "slowing down", not the asker's own machine, no update."""
+    return bool(_WENT_DOWN.search(q) and (incident_product(q) or _STATED_DATE.search(q))
+                and not _PHRASAL_DOWN.search(q) and not _UPDATE_CUE.search(q)
+                and not _OWN.search(q))
 
 
 def answer_only(kind_: Optional[str], query: str) -> bool:
@@ -156,14 +204,14 @@ def kind(query: str, vendors: Sequence[str] = ()) -> Optional[str]:
         return "package_safety"
     if _DOWN.search(q) and status_product(q):
         return "down_now"
-    if _INCIDENT.search(q) or _DOWN.search(q):
+    if _INCIDENT.search(q) or _DOWN.search(q) or _service_down(q) or _service_failed(q):
         return "incident"
     if _EOL.search(q):
         return "eol"
     if (graph._COMPARE_RE.search(q) or _CHOOSE.search(q) or _A_OR_B.search(q)
             or _BETTER_OR.search(q)):
         return "compare"
-    if _COMPAT.search(q):
+    if _COMPAT.search(q) or (len(set(vendors)) >= 2 and _PAIR_COMPAT.search(q)):
         return "compat"
     if _HOWTO.search(q) or _ERRNO.search(q):
         return "howto"
@@ -274,21 +322,203 @@ def about_subject(query: str, docs: List[dict]) -> List[dict]:
             if subject in _SQUASH(" ".join(str(d.get(k, "")) for k in ("title", "text", "detail", "url")))]
 
 
-def _news(query: str, kind_: str = "incident"):
+def _news(query: str, kind_: str = "incident", timelimit: Optional[str] = "m"):
     subject = down_subject(query)
     keep = lambda docs: about_subject(query, docs)  # noqa: E731
-    hits, err = websearch.search(query, timelimit="m", news=True)
+    span = ", last month" if timelimit else ""
+    hits, err = websearch.search(query, timelimit=timelimit, news=True)
     docs = keep(_web_docs(hits, news=True))
     if docs:
-        return docs, _meta(kind_, "DuckDuckGo news, last month", docs, None, False)
-    hits2, err2 = websearch.search(query, timelimit="m")
+        return docs, _meta(kind_, f"DuckDuckGo news{span}", docs, None, False)
+    hits2, err2 = websearch.search(query, timelimit=timelimit)
     docs = keep(_web_docs(hits2, news=False))
     # An error only when nothing came back: a failed news search the text
     # search made up for isn't worth a "search failed" beside the results.
     if not docs and subject and (hits or hits2):
-        err2 = f"no news or web result in the last month names {subject}"
-    return docs, _meta(kind_, "DuckDuckGo, last month", docs,
+        within = " in the last month" if timelimit else ""
+        err2 = f"no news or web result{within} names {subject}"
+    return docs, _meta(kind_, f"DuckDuckGo{span}", docs,
                        None if docs else (err2 or err), False)
+
+
+# ───────────────────────────────────── first-party incident reports
+#
+# "What was the outage about?" has one party who knows: the vendor. Its status
+# history and post-incident report are a different class of evidence from the
+# press repeating them, so they are fetched first, marked `first_party`, and
+# shown ahead of the news. Still web text: screened and wrapped like the rest.
+FIRST_PARTY_TIER = "First-party incident report"
+HISTORY_MAX = 3      # the paragraph cites four web docs; leave room for the press
+GCP_HISTORY = "https://status.cloud.google.com/incidents.json"
+_GCP = ("google cloud", "gcp")
+# Where a vendor publishes its own account, besides a Statuspage host. A
+# "host/path" entry counts only that path: aws.amazon.com also carries
+# customer posts, so only its post-event summaries (/message/) are the
+# vendor's. Hosts seen serving one (2026-12-03); any other host is press.
+# ponytail: a hand list, like websearch.VENDOR_DOMAINS; extend it as vendors
+# show up in questions.
+INCIDENT_DOMAINS = {
+    "microsoft": ("azure.status.microsoft",), "azure": ("azure.status.microsoft",),
+    "aws": ("aws.amazon.com/message",),
+    "google cloud": ("status.cloud.google.com",), "gcp": ("status.cloud.google.com",),
+    "cloudflare": ("blog.cloudflare.com",),
+    "crowdstrike": ("crowdstrike.com",),
+    "github": ("github.blog", "blog.github.com"),
+    "discord": ("discord.com/blog",),
+    "atlassian": ("atlassian.com/engineering",),
+}
+
+
+# Products asked about by their own name: "GCS uploads", "Entra sign-in",
+# "the 1.1.1.1 resolver". Each reads its vendor's incident history. Only
+# names that mean the product: "Teams", "Lambda" or "Workers" alone do not.
+INCIDENT_ALIASES = {
+    "google cloud": ("gcs", "google cloud storage", "vertex ai", "bigquery", "gke",
+                     "compute engine", "cloud run", "cloud sql"),
+    "aws": ("amazon s3", "s3", "ec2", "kinesis", "cloudfront", "dynamodb", "route 53",
+            "amazon web services"),
+    "azure": ("entra", "azure ad", "seamless sso", "front door"),
+    "microsoft": ("microsoft 365", "office 365", "m365", "outlook.com", "microsoft teams"),
+    "cloudflare": ("1.1.1.1", "workers kv"),
+    "atlassian": ("jira", "confluence", "bitbucket"),
+    "github": ("github actions", "github pages", "copilot"),
+}
+# A cloud region names its vendor and places the failure: us-central1 and
+# europe-west2 are Google Cloud, us-east-1 and ap-northeast-1 are AWS.
+_REGIONS = (("google cloud", re.compile(
+                r"\b(?:us|europe|asia|australia|northamerica|southamerica|me|africa)-[a-z]+\d\b", _I)),
+            ("aws", re.compile(r"\b(?:us|eu|ap|sa|ca|me|af|il|mx)-[a-z]+-\d\b", _I)))
+
+
+def _region_vendor(q: str) -> Optional[str]:
+    return next((v for v, rx in _REGIONS if rx.search(q)), None)
+
+
+def incident_product(query: str) -> Optional[str]:
+    """The vendor with a known first-party incident source the question
+    names: by its own name, by one of its products, or by one of its regions."""
+    q = (query or "").lower()
+    named = lambda p: re.search(rf"\b{re.escape(p)}\b", q)  # noqa: E731
+    return (next((p for p in (*STATUS_HOSTS, *INCIDENT_DOMAINS) if named(p)), None)
+            or next((v for v, ps in INCIDENT_ALIASES.items() if any(named(p) for p in ps)), None)
+            or _region_vendor(q))
+
+
+def _vendor_page(d: dict, mine: Sequence[str]) -> bool:
+    """Did the vendor write this hit? Its host, or its host and path."""
+    from urllib.parse import urlparse
+    path = urlparse(d.get("url", "")).path
+    for m in mine:
+        host, _, prefix = m.partition("/")
+        if websearch._on(d["host"], (host,)) and path.startswith("/" + prefix):
+            return True
+    return False
+
+
+def _statuspage_rows(data: dict, host: str = ""):
+    """(title, body, url, started) per incident."""
+    incidents = data.get("incidents")
+    for i in incidents if isinstance(incidents, list) else []:
+        if not isinstance(i, dict):
+            continue
+        ups = [u for u in i.get("incident_updates") or [] if isinstance(u, dict)]
+        # The postmortem says why, the resolution says what fixed it; then the rest.
+        rank = {"postmortem": 0, "resolved": 1}
+        said = " ".join(str(u.get("body") or "").strip()
+                        for u in sorted(ups, key=lambda u: rank.get(u.get("status"), 2)))
+        start, end = str(i.get("created_at") or ""), str(i.get("resolved_at") or "")
+        name = str(i.get("name") or "")
+        # A url per incident: citations are deduplicated by url.
+        url = str(i.get("shortlink") or (f"https://{host}/incidents/{i['id']}" if i.get("id") else ""))
+        yield (name, f"{name} ({i.get('impact', 'unknown')} impact), {start[:16]} to "
+                     f"{end[:16] or 'unresolved'} UTC. {said}", url, start)
+
+
+def _gcp_rows(data: list):
+    for i in data:
+        if not isinstance(i, dict):
+            continue
+        start, end = str(i.get("begin") or ""), str(i.get("end") or "")
+        desc = str(i.get("external_desc") or "")
+        last = i.get("most_recent_update")
+        report = str(last.get("text") or "") if isinstance(last, dict) else ""
+        uri = i.get("uri") or (f"incidents/{i['id']}" if i.get("id") else "")
+        yield (desc, f"{desc} ({i.get('severity', 'unknown')} severity, {i.get('service_name', '')}), "
+                     f"{start[:16]} to {end[:16] or 'unresolved'} UTC. {report}",
+               f"https://status.cloud.google.com/{uri}", start)
+
+
+def _history(product: Optional[str], res) -> Tuple[List[dict], str, Optional[str]]:
+    """(docs, source name, error) from the vendor's own incident history, cut
+    to the asked window when the question names one. ("", None) when the
+    vendor has no structured history to read."""
+    if product in STATUS_HOSTS:
+        host, name = STATUS_HOSTS[product], _STATUS_NAME[product]
+        data, err = _get_json(f"https://{host}/api/v2/incidents.json")
+        rows = _statuspage_rows(data, host) if isinstance(data, dict) else None
+    elif product in _GCP:
+        host, name = "status.cloud.google.com", "Google Cloud"
+        data, err = _get_json(GCP_HISTORY)
+        rows = _gcp_rows(data) if isinstance(data, list) else None
+    else:
+        return [], "", None
+    source = f"{name} status history"
+    if rows is None:
+        return [], source, f"{source}: {err or 'bad reply'}"
+    short, docs, oldest = host.removeprefix("www."), [], None
+    # Newest first whatever order the feed uses: HISTORY_MAX keeps the latest.
+    for title, body, url, start in sorted(rows, key=lambda r: r[3], reverse=True):
+        day = start[:10]
+        parsed = temporal._parse_date(day) if day else None
+        oldest = parsed or oldest
+        # ponytail: an incident is placed by its UTC start day; one that began
+        # before the window and ran into it is missed.
+        if res.window and temporal.matches_window(day, res) is not True:
+            continue
+        d = _doc({"title": title, "body": body, "url": url or f"https://{host}"},
+                 f"Status page - {short}" + (f", {day}" if day else ""), day, short)
+        if d:
+            docs.append(d)
+        if len(docs) == HISTORY_MAX:
+            break
+    # The feeds hold only the latest incidents (Statuspage 50; Google Cloud
+    # about a year). An older window is "we could not ask", not "nothing".
+    if not docs and res.window and oldest and res.window[1] < oldest:
+        return [], source, f"{source} reaches back only to {oldest.isoformat()}"
+    return docs, source, None
+
+
+def _incident(query: str):
+    """The vendor's own account first, then the press. meta["first_party"]
+    counts the documents from the vendor; an unread history is an error, so
+    the reader can tell "the vendor said nothing" from "we could not ask"."""
+    product = incident_product(query)
+    res = temporal.resolve_temporal(query)
+    own, source, herr = _history(product, res)
+    # "Last month" finds nothing about July 2024.
+    old = res.window and (temporal.now().date() - res.window[0]).days > 31
+    press, meta = _news(query, "incident", None if old else "m")
+    # The search is cut to a month at most; the asked window is the history's
+    # cut. ponytail: an undated press hit is kept, as on every web search.
+    press = [d for d in press if temporal.matches_window(d.get("date", ""), res) is not False]
+    mine = INCIDENT_DOMAINS.get(product, ())
+    if product in STATUS_HOSTS:
+        mine += (STATUS_HOSTS[product].removeprefix("www."),)
+    theirs = [d for d in press if _vendor_page(d, mine)]
+    docs = own + theirs + [d for d in press if d not in theirs]
+    for d in theirs:
+        # Found by a news search, but the vendor wrote it: "News - Microsoft"
+        # would read as press to the presenter and to the reader.
+        d["label"] = f"Vendor report - {d['host']}" + (f", {d['date']}" if d["date"] else "")
+    for d in own + theirs:
+        d.update(first_party=True, tier=FIRST_PARTY_TIER)
+    n = len(own) + len(theirs)
+    # "No press names GitHub" beside the vendor's own report is noise.
+    errors = [e for e in (herr, None if own else meta["error"]) if e]
+    meta.update(n=len(docs), first_party=n, resolved=n > 0,
+                source="; ".join(x for x in (source if own else "", meta["source"]) if x),
+                error="; ".join(errors) or None)
+    return docs, meta
 
 
 @lru_cache(maxsize=1)
@@ -396,7 +626,9 @@ def fetch(kind_: str, query: str) -> Tuple[List[dict], dict]:
     error, resolved (the product was found by name in a structured source)."""
     if kind_ == "down_now":
         return _down_now(query)
-    if kind_ in ("incident", "news"):
+    if kind_ == "incident":
+        return _incident(query)
+    if kind_ == "news":
         return _news(query, kind_)
     if kind_ == "eol":
         return _eol(query)
