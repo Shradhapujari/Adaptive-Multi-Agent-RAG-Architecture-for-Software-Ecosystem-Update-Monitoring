@@ -533,3 +533,48 @@ def test_an_attacker_led_advisory_names_its_product_in_the_object_not_the_subjec
     d = D.decide(pool, q, ["windows"])
     assert d.verdict != "patch_urgently", d.rationale
     assert not d.obligations["advisory_with_cve"]
+
+
+# "The Malcolm kiosk Flask application exposes ..." -- an app built with Flask,
+# not Flask. "Is the flask package safe to use?" said Patch now on it (live,
+# 2026-12-02); the Android CNAs file third-party apps the same way.
+@pytest.mark.parametrize("vendor, text", [
+    ("flask", "The Malcolm kiosk Flask application exposes a POST /script_call/<script> "
+              "endpoint with zero authentication and wildcard CORS. CVE-2026-107337"),
+    ("android", 'The Android application "Tokyo Fire Department Official App" contains a '
+                "path traversal vulnerability. CVE-2026-50001"),
+    ("android", "Xiaomi Mi Browser Android Application (com.mi.globalbrowser) before "
+                "14.66.0-gn contains a path traversal vulnerability. CVE-2026-50002"),
+    ("android", "Johnson Controls Open Blue Companion Android App on Android allows "
+                "retrieval of embedded secrets. CVE-2026-50003"),
+])
+def test_an_app_built_on_the_product_is_not_its_advisory(vendor, text):
+    pool = [_d(1, "nvd", text[:60], text)]
+    d = D.decide(pool, f"Is {vendor} safe to use?", [vendor])
+    assert not d.obligations["advisory_with_cve"], d.rationale
+
+
+def test_applications_in_the_plural_are_the_frameworks_own_advisory():
+    # VMware writes Spring advisories this way: every app on the framework is
+    # exposed, so the framework owns it. Only the singular names one app.
+    text = ("Spring applications that send HTTP client requests with an HTTP method "
+            "derived from untrusted input may be vulnerable to a denial of service. CVE-2026-50004")
+    d = D.decide([_d(1, "nvd", text[:60], text)], "Is Spring safe to use?", ["spring"])
+    assert d.obligations["advisory_with_cve"], d.rationale
+
+
+# The product's own app is the product's advisory: only "app"/"application"
+# after another vendor's name ("The Malcolm kiosk Flask application") or before
+# the app's own name ("The Android application \"Tokyo ...\"") is a third
+# party's. Reading every "X app" as a component dropped Zoom's own CVE.
+@pytest.mark.parametrize("vendor, text", [
+    ("zoom", "The Zoom app for Windows before 6.2.10 allows local privilege escalation. CVE-2026-50010"),
+    ("zoom", "The Zoom app allows an authenticated user to escalate privileges. CVE-2026-50011"),
+    ("teams", "Microsoft Teams app for Windows allows spoofing over a network. CVE-2026-50012"),
+    ("signal", "The Signal app for Android before 7.20 leaks attachments. CVE-2026-50013"),
+    ("zoom", "Improper input validation in the Zoom app may allow escalation. CVE-2026-50014"),
+])
+def test_the_products_own_app_is_its_advisory(vendor, text):
+    pool = [_d(1, "nvd", text[:60], text)]
+    d = D.decide(pool, f"Is {vendor} safe?", [vendor])
+    assert d.obligations["advisory_with_cve"], text
