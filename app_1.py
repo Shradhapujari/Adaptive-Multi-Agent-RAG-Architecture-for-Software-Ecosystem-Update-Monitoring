@@ -27,6 +27,7 @@ University of the Pacific — Agentic AI Research — 2026
 
 import streamlit as st
 import requests
+import http_deadline  # noqa: F401 -- caps every requests call at a wall-clock deadline
 import json
 import os
 import threading
