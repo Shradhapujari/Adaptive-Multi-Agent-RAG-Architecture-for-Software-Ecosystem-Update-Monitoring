@@ -96,6 +96,12 @@ _CHOOSE = re.compile(r"\bshould i (?:use|pick|choose|go with|learn)\b.*\bor\b"
 # "Postgres or MySQL for a new project?": two capitalised names either side of "or".
 _A_OR_B = re.compile(r"\b[A-Z][\w.+#-]* or [A-Z][\w.+#-]*")
 _COMPAT = re.compile(r"\bcompatib\w*|\bworks? with\b|\bdoes \S+(?: \S+)? support\b", _I)
+# Two catalog products and how they sit together: "Does Docker work on macOS?",
+# "macOS plus Docker", "Will macOS 26 break Docker Desktop?". Read only when
+# grounding found two products, so "works on my machine" is not one. No bare
+# "with"/"and": "Any issues with Chrome and Firefox?" asks about each.
+_PAIR_COMPAT = re.compile(r"\b(?:on|plus|under|together|alongside|work\w*|run(?:s|ning)?"
+                          r"|break\w*|broke\w*|support\w*)\b", _I)
 _HOWTO = re.compile(r"\bhow (?:do|can|to|should)\b|\berror\b|\bfix\b|\bexception\b|\bfailed\b", _I)
 _ERRNO = re.compile(r"\bE[A-Z]{3,}\b")          # EACCES, ENOENT: case-sensitive
 # "Is zoom better or teams?": lowercase names slip past _A_OR_B.
@@ -149,7 +155,9 @@ def package_ref(query: str) -> Optional[Tuple[str, Optional[str], Optional[str]]
     for rx in (_INSTALL, _BEFORE_CUE, _IS_VERSIONED):
         for m in rx.finditer(query):
             cand = m.group(m.lastindex).lower()
-            if cand not in _NOT_A_NAME:
+            # "Is lodash 4.17.20 npm safe?": the word before the cue is the
+            # version; the name is found by _IS_VERSIONED instead.
+            if cand not in _NOT_A_NAME and not re.fullmatch(r"v?\d+(?:\.\d+)*", cand):
                 name = cand
                 break
         if name:
@@ -203,7 +211,7 @@ def kind(query: str, vendors: Sequence[str] = ()) -> Optional[str]:
     if (graph._COMPARE_RE.search(q) or _CHOOSE.search(q) or _A_OR_B.search(q)
             or _BETTER_OR.search(q)):
         return "compare"
-    if _COMPAT.search(q):
+    if _COMPAT.search(q) or (len(set(vendors)) >= 2 and _PAIR_COMPAT.search(q)):
         return "compat"
     if _HOWTO.search(q) or _ERRNO.search(q):
         return "howto"

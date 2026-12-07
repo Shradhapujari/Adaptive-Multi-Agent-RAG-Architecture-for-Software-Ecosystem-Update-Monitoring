@@ -577,12 +577,11 @@ def fetch_github_releases(query, limit=4):
 
 # Source trust tiers
 TIER1 = ["vendor_releases","releases","llm_releases","apple_rss","cisa_kev",
-         "circl_cve","nvd","cve"]
+         "nvd","cve"]
 TIER2 = ["vendor_reddit","reddit_live","reddit_search","google_news","news_feeds","github"]
 
 APPLE_RSS  = "https://developer.apple.com/news/releases/rss/releases.rss"
 CISA_KEV   = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
-CIRCL_APPLE = "https://vulnerability.circl.lu/recent/cvelistv5.atom?vendor=apple&per_page=20"
 
 def fetch_apple_rss(query, limit=5):
     """Tier 1 — Official Apple release RSS feed."""
@@ -716,44 +715,6 @@ def fetch_cisa_kev(query, limit=3, outages=None):
             outages.append(("CISA KEV", e))
         return []
 
-def fetch_circl_apple(query, limit=3, outages=None):
-    """Tier 1 — CIRCL Apple CVE Atom feed (no API key, aggregates NVD+CISA+CVEProject)."""
-    try:
-        import requests as req, xml.etree.ElementTree as ET
-        r = req.get(CIRCL_APPLE, timeout=15)
-        root = ET.fromstring(r.content)
-        ns = {"atom": "http://www.w3.org/2005/Atom"}
-        entries = root.findall("atom:entry", ns)
-        terms = set(query.lower().replace("?","").replace("!","").split())
-        results = []
-        for e in entries:
-            title   = e.find("atom:title", ns)
-            link    = e.find("atom:link", ns)
-            summary = e.find("atom:summary", ns)
-            updated = e.find("atom:updated", ns)
-            if title and title.text:
-                txt = (title.text + " " + (summary.text or "")).lower()
-                hits = sum(1 for w in terms if w in txt)
-                if hits >= 1:
-                    results.append((hits, {
-                        "title":    title.text,
-                        "subreddit": "CIRCL/NVD",
-                        "sentiment": "Negative",
-                        "score": 0, "divergence": 0.4,
-                        "source": "circl_cve",
-                        "url": link.get("href","") if link is not None else "",
-                        "date": (updated.text or "")[:10] if updated is not None else "",
-                        "detail": (summary.text or "")[:150],
-                        "verified": True,
-                        "tier": 1,
-                    }))
-        results.sort(key=lambda x: x[0], reverse=True)
-        return [d for _,d in results[:limit]]
-    except Exception as e:
-        if outages is not None:
-            outages.append(("CIRCL", e))
-        return []
-
 def fetch_reddit_subreddit(query, subreddits=None, limit=5):
     """Tier 2 — Direct Reddit subreddit JSON search (community, not verified)."""
     try:
@@ -808,8 +769,7 @@ def get_source_label(source):
         "vendor_releases": ("✅ VERIFIED", "releasetrain.io — Targeted Vendor Release Notes"),
         "apple_rss":       ("✅ VERIFIED", "Apple Official Release Feed"),
         "cisa_kev":        ("✅ VERIFIED", "CISA US-CERT Known Exploited Vulnerabilities"),
-        "circl_cve":       ("✅ VERIFIED", "CIRCL/NVD Apple CVE Database"),
-        "nvd":             ("✅ VERIFIED", "NVD/NIST Official CVE Database"),
+                "nvd":             ("✅ VERIFIED", "NVD/NIST Official CVE Database"),
         "releases":        ("✅ VERIFIED", "releasetrain.io Release Notes (general)"),
         "cve":             ("✅ VERIFIED", "releasetrain.io CVE Advisories"),
         "llm_releases":    ("✅ VERIFIED", "releasetrain.io — LLM / AI Model Releases"),
@@ -1434,17 +1394,37 @@ def enrich_reddit_docs_with_top_comments(docs: list) -> list:
 VENDOR_REDDIT_TIMEOUT = float(os.environ.get("MARAG_VENDOR_REDDIT_TIMEOUT", "90"))
 
 
-def fetch_vendor_reddit(vendor: str, query: str = "", limit: int = 10, outages=None) -> list:
-    """Fetch targeted Reddit posts for a specific vendor subreddit, filtered by query relevance."""
-    try:
+# The raw page, kept ten minutes per subreddit. The page does not depend on
+# the question, each question asks for it once per phrasing, and the demo
+# gives a step ten seconds: a fetch it abandons still lands here, so the next
+# question about the product has the posts at once. A failed fetch is not kept.
+SUBREDDIT_PAGE_TTL = 600.0
+_SUBREDDIT_PAGES: dict = {}     # subreddit -> (fetched at, json)
+_SUBREDDIT_LOCKS: dict = {}     # one fetch per subreddit at a time
+
+
+def _subreddit_page(sub: str) -> dict:
+    import threading
+    with _SUBREDDIT_LOCKS.setdefault(sub, threading.Lock()):
+        hit = _SUBREDDIT_PAGES.get(sub)
+        if hit and time.time() - hit[0] < SUBREDDIT_PAGE_TTL:
+            return hit[1]
         r = requests.get(
             "https://releasetrain.io/api/reddit/by-subreddit",
-            params={"q": vendor.lower(), "limit": 200},
+            params={"q": sub, "limit": 200},
             timeout=VENDOR_REDDIT_TIMEOUT
         )
         if r.status_code != 200:
             raise RuntimeError(f"HTTP {r.status_code}")
         data = r.json()
+        _SUBREDDIT_PAGES[sub] = (time.time(), data)
+        return data
+
+
+def fetch_vendor_reddit(vendor: str, query: str = "", limit: int = 10, outages=None) -> list:
+    """Fetch targeted Reddit posts for a specific vendor subreddit, filtered by query relevance."""
+    try:
+        data = _subreddit_page(vendor.lower())
         posts = data.get("data", [])
 
         # Filter by query relevance if query provided
@@ -1783,7 +1763,7 @@ def _norm_url(u) -> str:
 
 
 def gather_sources(rewritten_query: str, original_query: str = "",
-                   vendors=(), union: bool = True, log=None) -> dict:
+                   vendors=(), union: bool = True, log=None, kinds=None) -> dict:
     """Fetch every live source, returned in named buckets.
 
     Lifted out of `RetrieverAgent.run` verbatim so the demo app can retrieve
@@ -1796,7 +1776,13 @@ def gather_sources(rewritten_query: str, original_query: str = "",
 
     Buckets rather than tiers: the caller decides how to tier and rank them.
     `log` takes the progress lines (the CLI passes `print`); None is silent.
+    `kinds` limits the fetch to those buckets' sources ("vendor_releases",
+    "vendor_reddit", or a general sink: "cisa", "news", ...); None is all of
+    them. The demo app fetches the security feeds apart from the Reddit ones,
+    so a dripping Reddit call cannot hold up CISA KEV.
     """
+    def want(kind):
+        return kinds is None or kind in kinds
     if log is None:
         log = lambda *_a, **_k: None  # noqa: E731
 
@@ -1809,14 +1795,15 @@ def gather_sources(rewritten_query: str, original_query: str = "",
     if target_date:
         log(f"  Date     : Detected → {target_date}")
 
-    if vendors:
+    if vendors and (want("vendor_releases") or want("vendor_reddit")):
         # Expand vendor to related subreddits for better coverage
         rel_calls, red_calls = [], []
         for v in vendors[:2]:  # max 2 vendors
             log(f"  Fetching : releasetrain.io/api/c/name/{v} ...")
-            rel_calls.append(lambda v=v: fetch_vendor_releases(v, limit=8, target_date=target_date))
+            if want("vendor_releases"):
+                rel_calls.append(lambda v=v: fetch_vendor_releases(v, limit=8, target_date=target_date))
             # Search all related subreddits for this vendor
-            subs_to_search = VENDOR_SUBREDDITS.get(v, [v])
+            subs_to_search = VENDOR_SUBREDDITS.get(v, [v]) if want("vendor_reddit") else []
             for sub in subs_to_search[:3]:
                 log(f"  Fetching : releasetrain.io/api/reddit/by-subreddit?q={sub} ...")
                 # Same rewrite-augments-search rule as the general sources
@@ -1840,14 +1827,14 @@ def gather_sources(rewritten_query: str, original_query: str = "",
     if union and original_query and original_query.strip().lower() != rewritten_query.strip().lower():
         search_queries.append(original_query)
 
-    gen_releases, gen_apple, gen_cisa, gen_circl = [], [], [], []
+    gen_releases, gen_apple, gen_cisa = [], [], []
     gen_cve, gen_llm, gen_reddit, gen_news = [], [], [], []
 
     # Gate on the question before spending a round trip per search term.
     # Check the original wording too: a rewrite can drop the model name.
     _wants_llm = query_mentions_llm(f"{original_query or ''} {rewritten_query}")
     _sinks = {"releases": gen_releases, "apple": gen_apple, "cisa": gen_cisa,
-              "circl": gen_circl, "cve": gen_cve, "llm": gen_llm,
+              "cve": gen_cve, "llm": gen_llm,
               "reddit": gen_reddit, "news": gen_news}
     _news = news_mode()
     _calls = []   # (sink, thunk), in the order the sequential loop appended
@@ -1858,7 +1845,6 @@ def gather_sources(rewritten_query: str, original_query: str = "",
             _calls.append(("releases", lambda q=q: fetch_live_releases(q, limit=4)))
         _calls.append(("apple", lambda q=q: fetch_apple_rss(q, limit=3)))
         _calls.append(("cisa",  lambda q=q: fetch_cisa_kev(q, limit=2, outages=outages)))
-        _calls.append(("circl", lambda q=q: fetch_circl_apple(q, limit=2, outages=outages)))
         _calls.append(("cve",   lambda q=q: fetch_live_cve(q, limit=2, outages=outages)))
         if _wants_llm:
             _calls.append(("llm", lambda q=q: fetch_llm_releases(q, limit=3, gate=False)))
@@ -1874,12 +1860,13 @@ def gather_sources(rewritten_query: str, original_query: str = "",
         for v in list(vendors)[:1]:
             for site in NEWS_FEEDS:
                 _calls.append(("news", lambda s=site, v=v: fetch_news_feed(s, v, limit=1)))
+    _calls = [(sink, c) for sink, c in _calls if want(sink)]
     for (sink, _), r in zip(_calls, _gather([c for _, c in _calls])):
         _sinks[sink] += r
 
     return {"vendor_releases": vendor_releases, "vendor_reddit": vendor_reddit,
             "gen_releases": gen_releases, "gen_apple": gen_apple,
-            "gen_cisa": gen_cisa, "gen_circl": gen_circl, "gen_cve": gen_cve,
+            "gen_cisa": gen_cisa, "gen_cve": gen_cve,
             "gen_llm": gen_llm, "gen_reddit": gen_reddit, "gen_news": gen_news,
             "outages": outages}
 
@@ -1938,7 +1925,7 @@ class RetrieverAgent:
         # ── Tier 1: vendor-specific first, then general verified ──
         tier1 = dedupe_docs(src["vendor_releases"] + src["gen_releases"]
                             + src["gen_apple"] + src["gen_cisa"]
-                            + src["gen_circl"] + src["gen_cve"] + src["gen_llm"])
+                            + src["gen_cve"] + src["gen_llm"])
         # ── Tier 2: vendor reddit first, then general community ──
         tier2 = dedupe_docs(src["vendor_reddit"] + src["gen_reddit"]
                             + src["gen_news"], seen=doc_keys(tier1))
@@ -2131,7 +2118,7 @@ class EvaluatorAgent:
                        " " + d.get("detail","")).lower()
                 hits = len(query_terms & set(txt.split()))
                 # Bonus for verified sources with any match
-                if d.get("source","") in ["apple_rss","cisa_kev","circl_cve"] and hits >= 1:
+                if d.get("source","") in ["apple_rss","cisa_kev"] and hits >= 1:
                     hits += 3
                 # Bonus for exact title match in community posts
                 if original_query.lower()[:20] in txt:
@@ -2141,7 +2128,7 @@ class EvaluatorAgent:
             quality = round(min(best / max(len(query_terms), 1), 1.0), 2)
             relevance = quality
             # If we have verified Apple sources, minimum quality is MEDIUM
-            has_apple = any(d.get("source") in ["apple_rss","cisa_kev","circl_cve"]
+            has_apple = any(d.get("source") in ["apple_rss","cisa_kev"]
                            for d in docs)
             if has_apple and quality < 0.3:
                 quality = 0.3
