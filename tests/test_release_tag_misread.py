@@ -50,3 +50,18 @@ def test_a_pre_release_tag_labelled_as_the_release_is_dropped():
                 _raw(tag.lstrip("v").split("-")[0].removesuffix(".pre"), "n",
                      url=f"https://github.com/nodejs/node/releases/tag/{tag}")]
         assert _versions(rows) == ["26.13.1"], tag
+
+
+def test_a_tag_linked_in_the_notes_does_not_drop_a_row_whose_own_url_agrees():
+    # Node's v26.13.1 post links the v26.13.0 tag in its notes; the row's own
+    # link is the blog post, which carries no tag.
+    notes = ("Changes since https://github.com/nodejs/node/releases/tag/v26.13.0 "
+             "include a security fix.")
+    for row in (_raw, _app):
+        rows = [row("26.13.1", notes, url="https://nodejs.org/en/blog/release/v26.13.1")]
+        assert _versions(rows) == ["26.13.1"], row.__name__
+
+
+def test_prose_notes_that_link_another_tag_do_not_drop_a_row_with_no_url():
+    notes = "Follows https://github.com/nodejs/node/releases/tag/v26.13.0 with fixes."
+    assert _versions([_raw("26.13.1", notes)]) == ["26.13.1"]

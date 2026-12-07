@@ -415,7 +415,7 @@ _PRE = re.compile(r"[-.+_]?(?:alpha|beta|rc|pre|preview|dev|nightly|canary)", re
 
 
 def _tag_disagrees(text: str, version: str) -> bool:
-    """Does a GitHub release tag in `text` state another version than `version`?
+    """Does the GitHub release tag in a row's link state another version than `version`?
 
     The feed reads its version off the tag and misreads monorepo tags: npm/cli's
     libnpmpack-v8.0.6 and config-v10.14.0 arrived as npm 0.6.0 and npm 14.0.0
@@ -469,9 +469,15 @@ def _one_row_per_release(rows: list) -> list:
     """
     url = lambda v: v.get("versionUrl") or v.get("url") or ""  # noqa: E731
     rel = [v for v in rows if vendor.is_release_record(v)]
+    # The tag is read off the row's own link only: notes that link another
+    # version's tag ("changes since .../tag/v26.13.0") say nothing about this
+    # row. The feed leaves versionUrl empty and puts the link in the notes, so
+    # notes that are nothing but a link stand in for it.
+    notes = lambda v: str(v.get("versionReleaseNotes") or v.get("notes_full")  # noqa: E731
+                          or v.get("notes") or "").strip()
+    link = lambda v: url(v) or (notes(v) if re.fullmatch(r"https?://\S+", notes(v)) else "")  # noqa: E731
     bad = {id(v) for v in rel if _tag_disagrees(
-        f"{url(v)} {v.get('versionReleaseNotes') or v.get('notes_full') or v.get('notes') or ''}",
-        str(v.get("versionNumber") or v.get("version") or ""))}
+        link(v), str(v.get("versionNumber") or v.get("version") or ""))}
     rows = [v for v in rows if id(v) not in bad]
     rel = [v for v in rel if id(v) not in bad]
     tags = [v for v in rel if "/commit/" not in url(v)]
