@@ -75,7 +75,7 @@ def test_retriever_drops_a_document_carrying_instructions(monkeypatch):
     monkeypatch.setattr(marag, "extract_vendor", lambda *a, **k: [])
     monkeypatch.setattr(marag, "extract_date_from_query", lambda *a, **k: None)
     for fn in ("fetch_live_releases", "fetch_apple_rss", "fetch_cisa_kev",
-               "fetch_circl_apple", "fetch_live_cve", "fetch_google_news"):
+               "fetch_live_cve", "fetch_google_news"):
         monkeypatch.setattr(marag, fn, lambda *a, **k: [])
     monkeypatch.setattr(marag, "fetch_live_reddit", lambda *a, **k: [attack, clean])
     r = marag.RetrieverAgent()

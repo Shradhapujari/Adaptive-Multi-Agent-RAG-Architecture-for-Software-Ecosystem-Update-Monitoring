@@ -344,12 +344,22 @@ def test_an_unread_source_is_not_evidence_of_safety():
         assert d.obligations["sources_checked"] is False
 
 
-def test_an_unread_community_feed_blocks_a_caveat_but_an_unread_cve_feed_does_not():
-    # A caveat stands on fewer than K reports (else hold); with the advisory
-    # feed down it could only have been patch_urgently, which is also `act`.
+def test_an_unread_feed_of_either_class_blocks_a_caveat():
+    # A caveat stands on fewer than K reports (else hold) and on there being
+    # no advisory (else patch_urgently). With the advisory feed down it could
+    # have been patch_urgently; "update, but mind the breaking change" invites
+    # waiting, which an exploited CVE says not to do (E3: 4 patch pools read
+    # `update_with_caveat` under a flagged CVE outage, 2026-12-01).
     pool = [_d(1, "vendor_releases", "Ubuntu 24.04 LTS", "breaking change: removed python2")]
-    assert D.decide(pool, Q, V, unchecked={"community"}).verdict == "insufficient_evidence"
-    assert D.decide(pool, Q, V, unchecked={"cve"}).verdict == "update_with_caveat"
+    assert D.decide(pool, Q, V).verdict == "update_with_caveat"
+    for down in ({"community"}, {"cve"}):
+        d = D.decide(pool, Q, V, unchecked=down)
+        assert d.verdict == "insufficient_evidence" and d.probes_wanted == sorted(down)
+    # A fix release over a problem report is a caveat too, and blocked the same way.
+    fixed = [_d(1, "vendor_reddit", "Ubuntu 24.04 broke my wifi", date="2026-05-02"),
+             _d(3, "vendor_releases", "Ubuntu 24.04.1 fixes wifi regression", date="2026-06-01")]
+    assert D.decide(fixed, Q, V).verdict == "update_with_caveat"
+    assert D.decide(fixed, Q, V, unchecked={"cve"}).verdict == "insufficient_evidence"
 
 
 def test_an_unread_cve_feed_blocks_a_hold():
@@ -523,3 +533,48 @@ def test_an_attacker_led_advisory_names_its_product_in_the_object_not_the_subjec
     d = D.decide(pool, q, ["windows"])
     assert d.verdict != "patch_urgently", d.rationale
     assert not d.obligations["advisory_with_cve"]
+
+
+# "The Malcolm kiosk Flask application exposes ..." -- an app built with Flask,
+# not Flask. "Is the flask package safe to use?" said Patch now on it (live,
+# 2026-12-02); the Android CNAs file third-party apps the same way.
+@pytest.mark.parametrize("vendor, text", [
+    ("flask", "The Malcolm kiosk Flask application exposes a POST /script_call/<script> "
+              "endpoint with zero authentication and wildcard CORS. CVE-2026-107337"),
+    ("android", 'The Android application "Tokyo Fire Department Official App" contains a '
+                "path traversal vulnerability. CVE-2026-50001"),
+    ("android", "Xiaomi Mi Browser Android Application (com.mi.globalbrowser) before "
+                "14.66.0-gn contains a path traversal vulnerability. CVE-2026-50002"),
+    ("android", "Johnson Controls Open Blue Companion Android App on Android allows "
+                "retrieval of embedded secrets. CVE-2026-50003"),
+])
+def test_an_app_built_on_the_product_is_not_its_advisory(vendor, text):
+    pool = [_d(1, "nvd", text[:60], text)]
+    d = D.decide(pool, f"Is {vendor} safe to use?", [vendor])
+    assert not d.obligations["advisory_with_cve"], d.rationale
+
+
+def test_applications_in_the_plural_are_the_frameworks_own_advisory():
+    # VMware writes Spring advisories this way: every app on the framework is
+    # exposed, so the framework owns it. Only the singular names one app.
+    text = ("Spring applications that send HTTP client requests with an HTTP method "
+            "derived from untrusted input may be vulnerable to a denial of service. CVE-2026-50004")
+    d = D.decide([_d(1, "nvd", text[:60], text)], "Is Spring safe to use?", ["spring"])
+    assert d.obligations["advisory_with_cve"], d.rationale
+
+
+# The product's own app is the product's advisory: only "app"/"application"
+# after another vendor's name ("The Malcolm kiosk Flask application") or before
+# the app's own name ("The Android application \"Tokyo ...\"") is a third
+# party's. Reading every "X app" as a component dropped Zoom's own CVE.
+@pytest.mark.parametrize("vendor, text", [
+    ("zoom", "The Zoom app for Windows before 6.2.10 allows local privilege escalation. CVE-2026-50010"),
+    ("zoom", "The Zoom app allows an authenticated user to escalate privileges. CVE-2026-50011"),
+    ("teams", "Microsoft Teams app for Windows allows spoofing over a network. CVE-2026-50012"),
+    ("signal", "The Signal app for Android before 7.20 leaks attachments. CVE-2026-50013"),
+    ("zoom", "Improper input validation in the Zoom app may allow escalation. CVE-2026-50014"),
+])
+def test_the_products_own_app_is_its_advisory(vendor, text):
+    pool = [_d(1, "nvd", text[:60], text)]
+    d = D.decide(pool, f"Is {vendor} safe?", [vendor])
+    assert d.obligations["advisory_with_cve"], text

@@ -59,7 +59,7 @@ def stubbed(monkeypatch):
                         lambda q: Rewrite("windows printing bug", "rule-based"))
     monkeypatch.setattr(app_1, "get_store", lambda: None)
     monkeypatch.setattr(app_1, "terminal_sources",
-                        lambda query, rewritten, already: (
+                        lambda query, rewritten, already, **k: (
                             {"community": [], "releases": [], "cve": []}, []))
 
 

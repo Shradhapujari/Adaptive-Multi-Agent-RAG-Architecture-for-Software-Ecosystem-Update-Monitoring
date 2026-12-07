@@ -96,6 +96,12 @@ _CHOOSE = re.compile(r"\bshould i (?:use|pick|choose|go with|learn)\b.*\bor\b"
 # "Postgres or MySQL for a new project?": two capitalised names either side of "or".
 _A_OR_B = re.compile(r"\b[A-Z][\w.+#-]* or [A-Z][\w.+#-]*")
 _COMPAT = re.compile(r"\bcompatib\w*|\bworks? with\b|\bdoes \S+(?: \S+)? support\b", _I)
+# Two catalog products and how they sit together: "Does Docker work on macOS?",
+# "macOS plus Docker", "Will macOS 26 break Docker Desktop?". Read only when
+# grounding found two products, so "works on my machine" is not one. No bare
+# "with"/"and": "Any issues with Chrome and Firefox?" asks about each.
+_PAIR_COMPAT = re.compile(r"\b(?:on|plus|under|together|alongside|work\w*|run(?:s|ning)?"
+                          r"|break\w*|broke\w*|support\w*)\b", _I)
 _HOWTO = re.compile(r"\bhow (?:do|can|to|should)\b|\berror\b|\bfix\b|\bexception\b|\bfailed\b", _I)
 _ERRNO = re.compile(r"\bE[A-Z]{3,}\b")          # EACCES, ENOENT: case-sensitive
 # "Is zoom better or teams?": lowercase names slip past _A_OR_B.
@@ -149,7 +155,9 @@ def package_ref(query: str) -> Optional[Tuple[str, Optional[str], Optional[str]]
     for rx in (_INSTALL, _BEFORE_CUE, _IS_VERSIONED):
         for m in rx.finditer(query):
             cand = m.group(m.lastindex).lower()
-            if cand not in _NOT_A_NAME:
+            # "Is lodash 4.17.20 npm safe?": the word before the cue is the
+            # version; the name is found by _IS_VERSIONED instead.
+            if cand not in _NOT_A_NAME and not re.fullmatch(r"v?\d+(?:\.\d+)*", cand):
                 name = cand
                 break
         if name:
@@ -178,6 +186,23 @@ def _service_down(q: str) -> bool:
                 and not _OWN.search(q))
 
 
+def catalog_package(query: str, vendors: Sequence[str] = ()) -> bool:
+    """Is this a safety question about a catalog product at a version, which
+    may also be a PyPI or npm package?
+
+    kind() keeps a catalog product on its feeds, which is right for "Is
+    Firefox 128.0 safe?". A library's feeds are often empty, though: lodash's
+    last release is from 2021 and its CVEs are older than the CVE window, so
+    "Is lodash 4.17.20 safe?" read "I cannot find that information" while OSV
+    lists four fixed advisories (2026-12-03). The app asks OSV beside the
+    feeds. package_safety checks only registries that released the asked
+    version, so a browser version that no registry has adds nothing.
+    """
+    q = query or ""
+    ref = package_ref(q) if _SAFETY.search(q) else None
+    return bool(ref and ref[2] and ref[0] in {v.lower() for v in vendors})
+
+
 def answer_only(kind_: Optional[str], query: str) -> bool:
     """Does the live answer stand in for the verdict? Package safety decides
     this from its own result (no OSV verdict row -> no verdict)."""
@@ -203,7 +228,7 @@ def kind(query: str, vendors: Sequence[str] = ()) -> Optional[str]:
     if (graph._COMPARE_RE.search(q) or _CHOOSE.search(q) or _A_OR_B.search(q)
             or _BETTER_OR.search(q)):
         return "compare"
-    if _COMPAT.search(q):
+    if _COMPAT.search(q) or (len(set(vendors)) >= 2 and _PAIR_COMPAT.search(q)):
         return "compat"
     if _HOWTO.search(q) or _ERRNO.search(q):
         return "howto"
@@ -661,10 +686,53 @@ def _vkey(v: str):
         return (1, Version("0"), v)
 
 
-def _latest(name: str, ecosystem: str) -> Optional[str]:
+def _unread(err) -> Optional[str]:
+    """A lookup error that leaves the registry unread: anything but 404."""
+    return err if err and err != "HTTP 404" else None
+
+
+def _latest(name: str, ecosystem: str) -> Tuple[Optional[str], Optional[str]]:
+    """(latest version, error that left the registry unread)."""
     url, read = _REGISTRY[ecosystem]
     data, err = _get_json(url.format(name))
-    return read(data) if not err and isinstance(data, dict) else None
+    return (read(data) if not err and isinstance(data, dict) else None), _unread(err)
+
+
+# One release's own page: present only if that version was published there.
+_RELEASE = {"PyPI": "https://pypi.org/pypi/{}/{}/json", "npm": "https://registry.npmjs.org/{}/{}"}
+
+
+def _released(name: str, ecosystem: str, version: str) -> Tuple[bool, Optional[str]]:
+    data, err = _get_json(_RELEASE[ecosystem].format(name, version))
+    return (not err and isinstance(data, dict)), _unread(err)
+
+
+def _registries(name: str, eco: Optional[str], asked: Optional[str]) -> Tuple[List[Tuple[str, str]], List[str]]:
+    """(ecosystem, version to check) for every registry the question can mean,
+    and the registries that could not be read.
+
+    A named ecosystem is the one. Otherwise every registry that has the
+    package -- with an asked version, every one that released it: PyPI holds
+    placeholders under most popular npm names, and taking the first registry
+    that knew the name checked PyPI jsonwebtoken for "Is the jsonwebtoken
+    package 8.5.0 safe?" and called it clean; npm jsonwebtoken 8.5.0 has
+    three CVE advisories (live, 2026-12-02). A registry that timed out is
+    unread, not absent: reading it as absent made the same question PyPI-only
+    and clean whenever npm was slow.
+    """
+    out, unread = [], []
+    for e in ([eco] if eco else ["PyPI", "npm"]):
+        if asked and not eco:
+            ok, err = _released(name, e, asked)
+            v = asked if ok else None
+        else:
+            v, err = _latest(name, e)
+            v = (asked or v) if v else None
+        if err:
+            unread.append(f"{e}: {err}")
+        elif v:
+            out.append((e, v))
+    return out, unread
 
 
 def package_safety(query: str) -> dict:
@@ -674,64 +742,72 @@ def package_safety(query: str) -> dict:
     version -- the only live evidence allowed near the verdict, because
     "Patch now" is then advice the user can follow. answer_docs: every
     advisory, unfixed and CVE-less ones included, for the paragraph. A clean
-    result is stated, never turned into a green light.
+    result is stated, never turned into a green light. When the name is on
+    more than one registry, each is checked and every line names its own.
     """
     out = {"verdict_docs": [], "answer_docs": []}
     ref = package_ref(query)
     if not ref:
         return out | {"meta": _meta("package_safety", "OSV", [], "no package named", False)}
     name, eco, asked = ref
-    ecos = [eco] if eco else ["PyPI", "npm"]
-    found = next(((e, v) for e in ecos for v in [_latest(name, e)] if v), None)
+    found, unread = _registries(name, eco, asked)
+    if unread:
+        # One unread registry is no clean answer for the others either.
+        return out | {"meta": _meta("package_safety", "OSV", [], "; ".join(unread), True)}
     if not found:
+        where = eco or "PyPI or npm"
         return out | {"meta": _meta("package_safety", "OSV", [],
-                                    f"{name} not found on {' or '.join(ecos)}", False)}
-    eco, latest = found
-    version = asked or latest
-    source = f"OSV via {eco}, {name} {version}"
-    data, err = _get_json(OSV_QUERY, post={"version": version,
-                                           "package": {"name": name, "ecosystem": eco}})
-    if err or not isinstance(data, dict):
-        return out | {"meta": _meta("package_safety", source, [], err or "bad reply", True)}
+                                    f"{name}{' ' + asked if asked else ''} not found on {where}", False)}
+    source = "OSV via " + "; ".join(f"{e}, {name} {v}" for e, v in found)
     import guardrail
-    seen: set = set()
-    for v in data.get("vulns") or []:
-        vid = str(v.get("id", ""))
-        ids = {str(a).upper() for a in [vid, *(v.get("aliases") or [])]}
-        # One flaw, several databases: OSV files each requests CVE as a GHSA
-        # and a PYSEC entry, so 3 CVEs read "6 advisory document(s)" (live,
-        # 2026-11-28). The first entry for a shared id stands for all of them.
-        if ids & seen:
-            continue
-        seen |= ids
-        cves = [a for a in [vid, *(v.get("aliases") or [])] if str(a).upper().startswith("CVE-")]
-        # Release fixes only: GIT ranges carry commit SHAs, which aren't a
-        # release anyone can install; and only this package's entries.
-        fixes = [ev["fixed"] for aff in v.get("affected") or ()
-                 if str((aff.get("package") or {}).get("name") or name).lower() == name.lower()
-                 for rg in aff.get("ranges") or () if rg.get("type") in ("ECOSYSTEM", "SEMVER")
-                 for ev in rg.get("events") or () if "fixed" in ev]
-        newer = [f for f in fixes if _newer(f, version)]
-        summary = guardrail.scrub(guardrail.normalize(str(v.get("summary") or v.get("details") or "")[:300]))[0]
-        url = f"https://osv.dev/vulnerability/{vid}"
-        date = str(v.get("published") or "")[:10]
-        if newer:
-            fix = min(newer, key=_vkey)
-            text = (f"{name} {version}: {vid} ({', '.join(cves) or 'no CVE id'}) {summary}. "
-                    f"Fixed in {fix}.")
-            if cves:
-                out["verdict_docs"].append({"title": vid, "text": text, "body": text, "url": url,
-                                            "notes": text, "product": name, "version": version,
-                                            "source": "cve", "is_cve": True, "date": date,
-                                            "tier": "OSV"})   # the Sources table's attribution
-        else:
-            text = f"{name} {version}: unfixed advisory {vid}, no fixed release yet. {summary}"
-        d = _doc({"title": vid, "body": text, "url": url}, f"OSV - {vid}", date, "osv.dev")
-        if d:
-            out["answer_docs"].append(d)
-    if not out["answer_docs"]:
-        d = _doc({"title": f"{name} {version}", "url": f"https://osv.dev/list?q={name}",
-                  "body": f"OSV: no known advisories against {name} {version}."},
-                 f"OSV - {name} {version}", "", "osv.dev")
-        out["answer_docs"] = [d] if d else []
+    for eco, version in found:
+        who = f"{eco} {name}" if len(found) > 1 else name
+        data, err = _get_json(OSV_QUERY, post={"version": version,
+                                               "package": {"name": name, "ecosystem": eco}})
+        if err or not isinstance(data, dict):
+            # One unread registry is no clean answer for the others either.
+            return {"verdict_docs": [], "answer_docs": [],
+                    "meta": _meta("package_safety", source, [], err or "bad reply", True)}
+        seen: set = set()
+        before = len(out["answer_docs"])
+        for v in data.get("vulns") or []:
+            vid = str(v.get("id", ""))
+            ids = {str(a).upper() for a in [vid, *(v.get("aliases") or [])]}
+            # One flaw, several databases: OSV files each requests CVE as a GHSA
+            # and a PYSEC entry, so 3 CVEs read "6 advisory document(s)" (live,
+            # 2026-11-28). The first entry for a shared id stands for all of them.
+            if ids & seen:
+                continue
+            seen |= ids
+            cves = [a for a in [vid, *(v.get("aliases") or [])] if str(a).upper().startswith("CVE-")]
+            # Release fixes only: GIT ranges carry commit SHAs, which aren't a
+            # release anyone can install; and only this package's entries.
+            fixes = [ev["fixed"] for aff in v.get("affected") or ()
+                     if str((aff.get("package") or {}).get("name") or name).lower() == name.lower()
+                     for rg in aff.get("ranges") or () if rg.get("type") in ("ECOSYSTEM", "SEMVER")
+                     for ev in rg.get("events") or () if "fixed" in ev]
+            newer = [f for f in fixes if _newer(f, version)]
+            summary = guardrail.scrub(guardrail.normalize(str(v.get("summary") or v.get("details") or "")[:300]))[0]
+            url = f"https://osv.dev/vulnerability/{vid}"
+            date = str(v.get("published") or "")[:10]
+            if newer:
+                fix = min(newer, key=_vkey)
+                text = (f"{who} {version}: {vid} ({', '.join(cves) or 'no CVE id'}) {summary}. "
+                        f"Fixed in {fix}.")
+                if cves:
+                    out["verdict_docs"].append({"title": vid, "text": text, "body": text, "url": url,
+                                                "notes": text, "product": name, "version": version,
+                                                "source": "cve", "is_cve": True, "date": date,
+                                                "tier": "OSV"})   # the Sources table's attribution
+            else:
+                text = f"{who} {version}: unfixed advisory {vid}, no fixed release yet. {summary}"
+            d = _doc({"title": vid, "body": text, "url": url}, f"OSV - {vid}", date, "osv.dev")
+            if d:
+                out["answer_docs"].append(d)
+        if len(out["answer_docs"]) == before:
+            d = _doc({"title": f"{who} {version}", "url": f"https://osv.dev/list?q={name}",
+                      "body": f"OSV: no known advisories against {who} {version}."},
+                     f"OSV - {who} {version}", "", "osv.dev")
+            if d:
+                out["answer_docs"].append(d)
     return out | {"meta": _meta("package_safety", source, out["answer_docs"], None, True)}

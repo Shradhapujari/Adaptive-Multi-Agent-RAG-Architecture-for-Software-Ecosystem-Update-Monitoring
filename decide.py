@@ -65,7 +65,7 @@ COLLAPSE = {"patch_urgently": "act", "update_with_caveat": "act", "safe": "act",
 # Source classes, by what a document can be evidence *of*. Mirrors TIER1/TIER2
 # in multiagent_rag_v3 but split one level finer: an advisory and a release
 # note are both tier 1 and carry different obligations.
-ADVISORY = frozenset({"cisa_kev", "circl_cve", "nvd", "cve"})
+ADVISORY = frozenset({"cisa_kev", "nvd", "cve"})
 RELEASE = frozenset({"vendor_releases", "releases", "llm_releases", "apple_rss"})
 COMMUNITY = frozenset({"vendor_reddit", "reddit_live", "reddit_search",
                        "google_news", "news_feeds", "github", "local"})
@@ -215,10 +215,34 @@ _OWNER_CUT = re.compile(r"\b(?:on|for|by)\b", re.I)
 # A component built *for* the product, named after it: "MariaDB Connector/
 # Node.js", "the foo Node.js driver", "a WordPress plugin". The product token
 # is there, but another vendor owns the affected artifact. "Linux Foundation
-# Magma" and "the Linux builds of hMailServer" are the same shape.
+# Magma" and "the Linux builds of hMailServer" are the same shape. So is one
+# app built on it (`_third_party_app`): "The Malcolm kiosk Flask application
+# exposes ..." said Patch now on "Is the flask package safe to use?"
+# (2026-12-02), and the Android CNAs file third-party apps as "The Android
+# application ...". The singular only: "Spring applications that ... may be
+# vulnerable" is Spring's own advisory, every app on the framework exposed.
 _COMPONENT_AFTER = re.compile(
     r"\s*(?:connectors?|drivers?|modules?|packages?|plugins?|extensions?|add-?ons?"
-    r"|sdks?|bindings?|wrappers?|adapters?|foundation|(?:builds?|installers?)\s+of)\b", re.I)
+    r"|sdks?|bindings?|wrappers?|adapters?|foundation"
+    r"|(?:builds?|installers?)\s+of)\b", re.I)
+
+# "app"/"application" is a third party's only in two shapes: after another
+# vendor's name ("The Malcolm kiosk Flask application", "Xiaomi Mi Browser
+# Android Application") or before the app's own name ("The Android application
+# \"Tokyo Fire Department Official App\""). "The Zoom app for Windows before
+# 6.2.10" and "Microsoft Teams app" are the product's own: discounting every
+# "X app" dropped them, a false green on "Is Zoom safe?".
+_APP_AFTER = re.compile(r"\s*(?:application|app)\b", re.I)
+_APP_NAMED = re.compile(r"\s*[\"'\u201c(]")
+_APP_LEAD = re.compile(r"\b(?:the|an?|in|of|to|via|with|within|and)\b|,")
+
+
+def _third_party_app(head: str, start: int, end: int) -> bool:
+    m = _APP_AFTER.match(head, end)
+    if not m:
+        return False
+    lead = _APP_LEAD.split(head[:start])[-1].split()
+    return len(lead) >= 2 or bool(_APP_NAMED.match(head, m.end()))
 
 # Hand-curated per-product exclusions (data/vendor_kb.json): names that appear
 # in a product's advisory subjects without the product owning the advisory.
@@ -306,7 +330,8 @@ def _owns(segment: str, vtoks: set, exclude: Sequence[str] = ()) -> bool:
         # advisories in the 2026-11-21 demo sweep.
         for m in re.finditer(r"(?<![a-z0-9_./@-])" + re.escape(v)
                              + r"(?![a-z0-9_/@-]|\.[a-z0-9])", head):
-            if head[:m.start()].endswith("/") or _COMPONENT_AFTER.match(head, m.end()):
+            if (head[:m.start()].endswith("/") or _COMPONENT_AFTER.match(head, m.end())
+                    or _third_party_app(head, m.start(), m.end())):
                 continue
             return True
     return False
@@ -576,7 +601,12 @@ def decide(pool: Sequence[dict], question: str, vendors: Iterable[str] = (),
     # `legacy`: a KEV entry the console shows as history (added over a year
     # ago, app_1._show_cve). Java's 2013 JRE rows said Patch now on a question
     # about the newest Java (sweep, 2026-11-23).
-    advisories = [d for d in advisories if not _stale(d, pool, asked) and not d.get("legacy")]
+    # `unaffected`: NVD, or the advisory's own "fixed in" text, places the CVE
+    # in other versions of the product than the one asked
+    # (app_1._mark_unaffected). KEV rows carry no range, so "Is react 16.0.0
+    # safe?" said Patch now on a React 19-only flaw.
+    advisories = [d for d in advisories if not _stale(d, pool, asked)
+                  and not d.get("legacy") and not d.get("unaffected")]
     releases = [d for d in on_version if d.get("source") in RELEASE]
     reports = [d for d in on_version
                if d.get("source") in COMMUNITY and _PROBLEM_RE.search(_text(d))]
@@ -629,10 +659,12 @@ def decide(pool: Sequence[dict], question: str, vendors: Iterable[str] = (),
                         f"{len(reports)} community reports of a problem from {posters} "
                         f"posters and no newer "
                         f"release note saying it is fixed")
-    # Both verdicts below stand on something *not* being in the pool: a caveat
-    # on fewer than K reports (else hold), safe on that and no advisory.
-    caveat = bool(caveats or (reports and fix_releases))
-    needs = {"community"} if caveat else {"cve", "community"} if releases else set()
+    # Both verdicts below stand on something *not* being in the pool: fewer
+    # than K reports (else hold) and no advisory (else patch_urgently). A
+    # caveat used to skip the advisory check as "also act", but "update, mind
+    # the breaking change" invites waiting where an exploited CVE says not to.
+    # Caveats and fix releases are releases, so `releases` covers both.
+    needs = {"cve", "community"} if releases else set()
     blind = sorted(unchecked & needs)
     if blind:
         return Decision("insufficient_evidence", [], obligations, "evidence_insufficient",

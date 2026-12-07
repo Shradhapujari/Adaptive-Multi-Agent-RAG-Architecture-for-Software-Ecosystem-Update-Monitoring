@@ -335,9 +335,38 @@ def detect_vendors(query: str, catalog: Optional[Sequence[str]] = None,
             found.append(VendorMatch(name=name, matched=name))
             claimed.append(name)
 
+    found += _maker_prefix(query, catalog, claimed)[:max(0, limit - len(found))]
     found = _unlisted_products(query, {c.lower() for c in catalog}, found)
     return _drop_platform_qualifiers(
         query, _drop_makers(low, _drop_components(low, found)))[:limit]
+
+
+# Catalogue sites whose name is an ordinary word ("medium.com", "demo.com").
+_PLAIN_SITE_WORDS = frozenset({"demo", "internet", "medium", "comic", "daylight", "socket"})
+
+
+def _maker_prefix(query: str, catalog: Sequence[str], claimed: List[str]) -> List[VendorMatch]:
+    """"Is it safe to update Synology NAS?" named no product: the catalogue
+    lists "synology active backup", "synology assistant" and a dozen more, but
+    no bare "synology", so the vendor was lost and the question went to
+    "Which product?". The catalogue does hold the maker's own site,
+    "www.synology.com"; a capitalised word in the question that is such a
+    site's name is that maker. A count of names starting with the word was
+    tried first and also took "Tab", "Smart" and "Control" for makers
+    (benchmark questions, 2026-12-06).
+
+    ponytail: only makers whose site is in the catalogue (Synology, QNAP,
+    GitLab); listing owners in vendor_kb.json covers the rest."""
+    sites = {c.lower().split(".")[-2] for c in catalog
+             if re.fullmatch(r"(?:www\.|about\.)?[a-z0-9-]+\.(?:com|org|net|io)", c.lower())}
+    out = []
+    for m in re.finditer(r"(?<![\w.-])([A-Z][A-Za-z0-9]{2,})(?![\w-])", query):
+        word = m.group(1).lower()
+        if (word in sites and word not in _PLAIN_SITE_WORDS
+                and not any(word in c or c in word for c in claimed)):
+            out.append(VendorMatch(name=word, matched=word))
+            claimed.append(word)
+    return out
 
 
 def _kb_products() -> Dict:

@@ -74,7 +74,8 @@ def test_the_verdicts_advisories_stay_so_the_lead_count_still_holds():
           _ev("Community - r/linux", "2026-12-01")]
     decision = {"verdict": "patch_urgently", "rationale": "1 advisory"}
     kept, _, _ = A.scope_to_window(ev, {"temporal": tr, "decision": decision})
-    assert kept == ev
+    assert [e.label for e in kept] == [e.label for e in ev]
+    assert [e.outside for e in kept] == [True, False]   # kept, but marked
 
 
 def test_present_tense_words_do_not_scope_the_answer():
@@ -86,3 +87,41 @@ def test_present_tense_words_do_not_scope_the_answer():
 def test_no_window_changes_nothing():
     kept, note, _ = A.scope_to_window(EV, {"temporal": resolve_temporal("Is Chrome safe?", now=TODAY)})
     assert kept == EV and note == ""
+
+
+# Demo sweep 8 (2026-12-03), and again live 2026-12-06: "Any critical security
+# vulnerabilities in Linux this month?" listed five CISA KEV advisories dated
+# Aug 27 to Oct 28 as the answer, never saying none was from this month. The
+# verdict counts them, so they stay; the paragraph has to say where they sit.
+KEV = [_ev("Security Advisory - CVE-2026-53362 (CISA US-CERT), 2026-08-27", "2026-08-27", kind="advisory"),
+       _ev("Security Advisory - CVE-2026-46300 (CISA US-CERT), 2026-10-28", "2026-10-28", kind="advisory")]
+MONTH = "Any critical security vulnerabilities in Linux this month?"
+PATCH = {"verdict": "patch_urgently", "rationale": "2 advisory document(s) with a CVE id name this product"}
+
+
+def test_with_no_advisory_inside_the_window_the_paragraph_says_so_first():
+    tr = resolve_temporal(MONTH, now=TODAY)
+    kept, note, _ = A.scope_to_window(KEV, {"temporal": tr, "decision": PATCH})
+    assert all(e.outside for e in kept)
+    text = A.deterministic_paragraph(MONTH, kept, note)
+    assert text.startswith("All 2 advisory record(s) the feeds returned are dated outside "
+                           "Dec 1, 2026 to Dec 2, 2026:"), text
+    assert A.drop_verdict_denials(text, "patch_urgently") == text   # not cut under Patch now
+    assert "advisory record(s) apply" not in text
+    assert all(f"[{e.label}]" in text for e in KEV)   # the lead still counts both
+
+
+def test_advisories_inside_and_outside_the_window_are_told_apart():
+    tr = resolve_temporal(MONTH, now=TODAY)
+    new = _ev("Security Advisory - CVE-2026-143127, 2026-12-01", "2026-12-01", kind="advisory")
+    kept, note, _ = A.scope_to_window([new] + KEV, {"temporal": tr, "decision": PATCH})
+    text = A.deterministic_paragraph(MONTH, kept, note)
+    assert f"1 advisory record(s) apply: \u201c{new.title}\u201d [{new.label}]." in text, text
+    assert "2 more advisory record(s) are dated outside Dec 1, 2026 to Dec 2, 2026:" in text, text
+    assert A.drop_verdict_denials(text, "patch_urgently") == text
+
+
+def test_the_prompt_marks_an_advisory_outside_the_window():
+    tr = resolve_temporal(MONTH, now=TODAY)
+    kept, _, _ = A.scope_to_window(KEV, {"temporal": tr, "decision": PATCH})
+    assert "OUTSIDE the time frame asked about" in kept[0].line()

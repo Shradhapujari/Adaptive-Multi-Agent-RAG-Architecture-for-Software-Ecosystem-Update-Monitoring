@@ -96,6 +96,11 @@ def test_precedence_down_now_over_compare():
     ("Is requests 2.31.0 safe? (pip)", ("requests", "PyPI", "2.31.0")),
     ("npm install left-pad 1.3.0 safe?", ("left-pad", "npm", "1.3.0")),
     ("Is it safe?", None),
+    # A version just before the cue was read as the package's name, so the
+    # lookup failed with "4.17.20 not found on npm" (2026-12-02).
+    ("Is lodash 4.17.20 npm safe?", ("lodash", "npm", "4.17.20")),
+    ("Is the lodash v4.17.20 package safe?", ("lodash", None, "4.17.20")),
+    ("Is requests 2.31.0 pip safe?", ("requests", "PyPI", "2.31.0")),
 ])
 def test_package_ref(q, want):
     assert L.package_ref(q) == want
@@ -362,11 +367,13 @@ def test_question_version_is_checked_not_latest(stub):
     assert stub.posts[-1] == {"version": "2.31.0", "package": {"name": "requests", "ecosystem": "PyPI"}}
 
 
-def test_no_ecosystem_prefers_pypi(stub):
+def test_no_ecosystem_checks_every_registry_with_the_name(stub):
+    # Was "prefers PyPI": that checked PyPI's placeholder for npm names
+    # (tests/test_osv_ecosystem.py).
     stub.table["registry.npmjs.org/requests/latest"] = ({"version": "0.3.0"}, None)
     r = L.package_safety("Is the requests package safe?")
-    assert r["meta"]["source"].startswith("OSV via PyPI")
-    assert stub.posts[-1]["package"]["ecosystem"] == "PyPI"
+    assert r["meta"]["source"] == "OSV via PyPI, requests 2.34.2; npm, requests 0.3.0"
+    assert [p["package"]["ecosystem"] for p in stub.posts[-2:]] == ["PyPI", "npm"]
 
 
 def test_npm_when_only_npm_knows_it(stub):
