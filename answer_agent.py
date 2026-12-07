@@ -1028,9 +1028,9 @@ def unresolved_products(query: str, results: Dict) -> List[str]:
     * the leftover word is not one of the products `fetch_union` knows by
       name, because a known product the catalog missed is a catalog problem,
       not an unresolvable vendor;
-    * the word carries a version number.
+    * the word carries a version number, or no retrieved source mentions it.
 
-    That last one is what keeps this from declining ordinary questions.
+    The version is what keeps this from declining ordinary questions.
     `product_terms` is a *fetch* heuristic: its fallback rule takes any
     capitalised non-initial word as a product name, which is right when the
     cost of being wrong is one extra search phrasing. Refusing to answer
@@ -1041,10 +1041,12 @@ def unresolved_products(query: str, results: Dict) -> List[str]:
     version number after them; unrecognised products, which is the case this
     gate exists for, almost always do.
 
-    So "Is Blorptastic 9 out?" still declines and "Is Blorptastic out?" no
-    longer does. That is the intended direction: answering a question about an
-    unknown product from whatever the sources returned is a smaller failure
-    than refusing a question the system can answer.
+    Without a version, the word still declines when nothing retrieved names it:
+    then no answer can be about it. "Is Blorptastic out?" answered "Blorptastic
+    is not out" from osTicket and Apache Camel advisories (demo sweep 8,
+    2026-12-03). Months, weekdays, the sources this app reads and words of two
+    letters or fewer ("I", "X") never take this branch, so "the Tuesday patch"
+    is still answered even when no source says "Tuesday".
 
     A question that names no product — "what are the 3 latest updates?" —
     yields nothing here either. Naming nothing and naming something
@@ -1060,9 +1062,42 @@ def unresolved_products(query: str, results: Dict) -> List[str]:
     if not vendor.catalog_is_full():
         return []
     from fetch_union import _KNOWN_PRODUCTS, product_terms
+    seen = _pool_text(results)
     return [t for t in product_terms(query)
             if t.lower() not in _KNOWN_PRODUCTS
-            and re.search(_VERSIONED.format(re.escape(t)), query, re.I)]
+            and (re.search(_VERSIONED.format(re.escape(t)), query, re.I)
+                 or (len(t) > 2 and t.lower() not in _NEVER_PRODUCTS
+                     and not re.search(rf"\b{re.escape(t)}\b", seen, re.I)))]
+
+
+# ponytail: hand list of capitalised words that are never the product asked
+# about; widen it when another one is declined.
+_NEVER_PRODUCTS = {
+    "january", "february", "march", "april", "may", "june", "july", "august",
+    "september", "october", "november", "december", "monday", "tuesday",
+    "wednesday", "thursday", "friday", "saturday", "sunday",
+    "reddit", "nvd", "osv", "cisa", "duckduckgo",
+}
+
+
+# The keys that hold retrieved documents. Not every list in `results`:
+# `fetch_phrasings` are the question's own rewrites, and always name the word.
+_DOC_KEYS = ("releases", "decision_advisories", "cve", "community", "web",
+             "top_comment", "thread")
+
+
+def _pool_text(results: Dict) -> str:
+    """Every string field of every retrieved document, as one haystack."""
+    def walk(v):
+        if isinstance(v, str):
+            yield v
+        elif isinstance(v, dict):
+            for x in v.values():
+                yield from walk(x)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                yield from walk(x)
+    return " ".join(walk([results.get(k) for k in _DOC_KEYS]))
 
 
 def scope_to_window(evidence: List[Evidence], results: Dict) -> Tuple[List[Evidence], str, bool]:

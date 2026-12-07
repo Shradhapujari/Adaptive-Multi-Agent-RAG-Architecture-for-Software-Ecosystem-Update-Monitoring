@@ -559,18 +559,39 @@ def test_an_unresolvable_product_declines_instead_of_answering(monkeypatch):
     "Did anything break after the Tuesday patch?",
     "What broke in September?",
     "Any issues reported by Reddit users this week?",
-    "Is Blorptastic out?",
 ])
 def test_an_ordinary_capitalised_word_does_not_decline_the_question(monkeypatch, query):
     """The gate's input is `product_terms`, whose fallback rule takes any
     capitalised non-initial word as a product name. That is right for a fetch
     -- the cost of being wrong is one extra search phrasing -- and wrong for a
     refusal. All three of these were declined outright: "No matching vendor for
-    'Tuesday'". A version number is what separates a product the catalog does
-    not know from a weekday.
+    'Tuesday'". None of these words is in RESULTS, so the unmentioned-word
+    rule must not take them either: months, weekdays and the sources this app
+    reads are never the product.
     """
     monkeypatch.setattr(answer_agent.vendor, "catalog_is_full", lambda *a: True)
     out = present_answer(query, dict(RESULTS, grounding=_Grounded([])))
+    assert "no matching vendor" not in out.text.lower()
+
+
+def test_an_unknown_word_no_source_mentions_declines(monkeypatch):
+    """Demo sweep 8 (2026-12-03): "Is Blorptastic out?" -- no version, so the
+    version rule let it through -- answered "Blorptastic is not out" from
+    osTicket and Apache Camel advisories that never name it."""
+    monkeypatch.setattr(answer_agent.vendor, "catalog_is_full", lambda *a: True)
+    # The question's own search rewrites name the word; they are not sources.
+    out = present_answer("Is Blorptastic out?", dict(
+        RESULTS, grounding=_Grounded([]),
+        fetch_phrasings=["Are there release notes for Blorptastic?"]))
+    assert "no matching vendor" in out.text.lower() and "Blorptastic" in out.text
+
+
+def test_an_unknown_word_a_source_mentions_is_answered(monkeypatch):
+    monkeypatch.setattr(answer_agent.vendor, "catalog_is_full", lambda *a: True)
+    named = dict(RESULTS, grounding=_Grounded([]), community=[
+        {"title": "Blorptastic 2 is out today", "subreddit": "software",
+         "date": "2026-08-31", "url": ""}])
+    out = present_answer("Is Blorptastic out?", named)
     assert "no matching vendor" not in out.text.lower()
 
 
