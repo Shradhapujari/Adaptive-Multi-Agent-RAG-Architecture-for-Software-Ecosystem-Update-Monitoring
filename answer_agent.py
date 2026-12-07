@@ -493,7 +493,7 @@ def collect_evidence(results: Dict, per_kind: int = 4) -> List[Evidence]:
     releases = feeds.get("releases") or []
     held = feeds.get("decision_advisories") or []
     posts = feeds.get("cve") or []
-    # The CVE pool is mostly Reddit, but a CISA KEV or CIRCL row in it is an
+    # The CVE pool is mostly Reddit, but a CISA KEV row in it is an
     # advisory -- decide counts it as one, so the paragraph must too, or the
     # verdict's "10 advisories" reads against "5 advisories and 4 posts".
     from decide import ADVISORY

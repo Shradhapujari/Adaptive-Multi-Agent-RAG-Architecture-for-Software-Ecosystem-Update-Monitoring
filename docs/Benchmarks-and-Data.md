@@ -50,7 +50,7 @@ distinguishable in analysis.
 - LLM / AI model releases — the same `/api/v/` collection filtered by product
   type and name (OpenAI, Anthropic, Google, Meta, Mistral, DeepSeek, Qwen, xAI,
   Ollama)
-- Apple Developer RSS, CISA KEV, CIRCL CVE Atom feed
+- Apple Developer RSS, CISA KEV
 
 **Community (Tier 2)**
 
