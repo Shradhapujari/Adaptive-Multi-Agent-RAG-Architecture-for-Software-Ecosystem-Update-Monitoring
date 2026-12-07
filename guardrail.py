@@ -98,6 +98,37 @@ def _unsourced_cause(text: str, haystack: str) -> bool:
     return False
 
 
+# "Node.js 22 does not support require() of ES modules" over a release title
+# and two news posts, none of which mentions require, modules or ESM (live,
+# 2026-12-03; 22.12.0 enabled it by default). A support claim is a fact about a
+# feature, so some source has to name the feature: one source line holding
+# most of its words. Any one word anywhere was too weak -- "modules" matched an
+# unrelated "Node.js Crypto Module" post and the false claim passed. Only the
+# active form with the feature after the verb: a passive "no longer supported"
+# names none.
+_SUPPORT_CLAIM = re.compile(
+    r"\b(?:does\s+not|doesn't|do\s+not|don't|no\s+longer|now|not\s+yet)\s+"
+    r"(?:yet\s+)?(?:fully\s+)?supports?\s+([^.;\n]+)", re.I)
+_FEATURE_STOP = frozenset(
+    "the and for with from into this that these those any all its their your "
+    "using use via other more most yet".split())
+
+
+def _unbacked_support(text: str, haystack: str) -> List[str]:
+    """Features the answer says are (not) supported that no source mentions."""
+    lines, out = haystack.lower().split("\n"), []
+    for m in _SUPPORT_CLAIM.finditer(_CITE_RE.sub(" ", text)):
+        words = {w for w in re.findall(r"[a-z][a-z0-9+#-]{2,}", m.group(1).lower())
+                 if w not in _FEATURE_STOP}
+        # A source may inflect it: modules -> module.
+        stems = [re.compile(rf"\b{re.escape(w[:-1] if w.endswith('s') and len(w) > 4 else w)}")
+                 for w in words]
+        if stems and not any(2 * sum(bool(s.search(line)) for s in stems) > len(stems)
+                             for line in lines):
+            out.append(m.group(1).strip())
+    return out
+
+
 # live_sources' status-page line ("Stack Overflow status: All Systems
 # Operational.") and an answer sentence that calls the service down anyway.
 _ALL_UP = re.compile(r"\bstatus:\s+all systems operational\b", re.I)
@@ -666,6 +697,11 @@ def check(answer: str, evidence: Sequence, question: str = "", lead: str = "",
             "denied_failure", f"the answer says it did not \u201c{word}\u201d, a word from the "
                               f"question that no source uses, then reports the failure the "
                               f"question asked about — answer yes and say what broke"))
+    for feature in _unbacked_support(text, haystack):
+        bad.append(Violation(
+            "unbacked_support", f"the answer says whether “{feature[:60]}” is "
+                                f"supported, but no source mentions it — say the sources "
+                                f"do not cover it instead"))
     if _unsourced_cause(text, haystack):
         bad.append(Violation(
             "unsourced_cause", "the answer blames the failure on a vulnerability, but no "
