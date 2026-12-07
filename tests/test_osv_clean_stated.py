@@ -11,7 +11,7 @@ import live_sources
 
 
 def _clean_osv(monkeypatch, name="lodash", version="4.18.1"):
-    monkeypatch.setattr(live_sources, "_latest", lambda n, e: version if e == "npm" else None)
+    monkeypatch.setattr(live_sources, "_latest", lambda n, e: (version if e == "npm" else None, None))
     monkeypatch.setattr(live_sources, "_get_json", lambda url, post=None: ({}, None))
     pkg = live_sources.package_safety(f"Is {name} npm safe?")
     return {"original_query": f"Is {name} npm safe?", "releases": [], "cve": [], "community": [],
