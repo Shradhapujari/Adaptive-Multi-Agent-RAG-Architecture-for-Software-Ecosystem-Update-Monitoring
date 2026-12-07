@@ -576,7 +576,12 @@ def decide(pool: Sequence[dict], question: str, vendors: Iterable[str] = (),
     # `legacy`: a KEV entry the console shows as history (added over a year
     # ago, app_1._show_cve). Java's 2013 JRE rows said Patch now on a question
     # about the newest Java (sweep, 2026-11-23).
-    advisories = [d for d in advisories if not _stale(d, pool, asked) and not d.get("legacy")]
+    # `unaffected`: NVD, or the advisory's own "fixed in" text, places the CVE
+    # in other versions of the product than the one asked
+    # (app_1._mark_unaffected). KEV rows carry no range, so "Is react 16.0.0
+    # safe?" said Patch now on a React 19-only flaw.
+    advisories = [d for d in advisories if not _stale(d, pool, asked)
+                  and not d.get("legacy") and not d.get("unaffected")]
     releases = [d for d in on_version if d.get("source") in RELEASE]
     reports = [d for d in on_version
                if d.get("source") in COMMUNITY and _PROBLEM_RE.search(_text(d))]

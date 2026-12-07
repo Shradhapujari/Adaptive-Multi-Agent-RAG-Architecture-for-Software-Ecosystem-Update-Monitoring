@@ -847,7 +847,7 @@ def _decide_pool(results: dict) -> list:
                 "date": d.get("date", ""),
                 # KEV's own vendor/product fields: decide attributes by these;
                 # author: decide counts problem reports by poster.
-                **{k: d[k] for k in ("kev_vendor", "kev_product", "legacy", "author")
+                **{k: d[k] for k in ("kev_vendor", "kev_product", "legacy", "unaffected", "author")
                    if d.get(k)},
             })
     return out
@@ -1571,6 +1571,9 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     # retry edge only fires when every feed came back empty -- which is the
     # one case where fetching again could change the answer.
     t0 = time.time()
+    if source != "store":   # a replay reads nothing live
+        _mark_unaffected(results["cve"] + (results.get("decision_advisories") or []),
+                         g.vendor_names, extract_versions(query, multipart_only=True))
     pool = _decide_pool(results)
     shown = sum(len(results.get(k) or []) for k in ("community", "releases", "cve"))
     # An empty pool is not a degraded fetch: the documents came back and were
@@ -2886,6 +2889,99 @@ def _is_stale_kev(r: dict) -> bool:
             _clock().date() - date.fromisoformat(str(r.get("date"))[:10])).days > _KEV_FRESH_DAYS
     except ValueError:
         return False
+
+
+_CVE_ID = re.compile(r"CVE-\d{4}-\d{4,}", re.I)
+
+
+# The advisory's own words on which versions a fix reached: "fixed in Firefox
+# 161, Firefox ESR 153.8", "Google Chrome prior to 156.0.8078.47", "Node.js
+# 26.13.0 and earlier". The product name next to a bound says the text is
+# about this product's versions; then every bound in the text must be passed,
+# so "Node.js before 18.20.1, 20.x before 20.12.1" keeps 20.5.0 affected and
+# "fixed in OpenSSL 3.0.15, 3.1.7 and 3.2.3" keeps 3.1.2 affected.
+_VNUM = r"v?\d+(?:\.\d+)*"
+_VLIST = rf"{_VNUM}(?:\s*(?:,\s*(?:and\s+|or\s+)?|and\s+|or\s+){_VNUM})*"
+_UPTO = r"\s+(?:and|or)\s+(?:earlier|older|below)\b"
+
+
+def _text_affects(text: str, product: str, version: str):
+    """Does the advisory text put `version` of `product` before its fix?
+
+    None when no bound sits next to the product's name ("Firefox ESR 153.8"
+    is not a Firefox bound) or a version does not parse. Otherwise False only
+    when the version is at or past every fix bound in the text ("fixed in",
+    "before", "prior to") and past every inclusive one ("and earlier",
+    "through", "up to")."""
+    from packaging.version import InvalidVersion, Version
+    text = text or ""
+    p = (r"(?<![\w.-])" + re.escape(product).replace(" ", r"\s+")
+         + r"(?![\w-])\s+(?:versions?\s+)?")
+    if not re.search(rf"\b(?:fixed|patched|resolved)\s+in\s+{p}{_VNUM}"
+                     rf"|{p}(?:(?:prior\s+to|before|through|up\s+to)\s+{_VNUM}|{_VNUM}(?:{_UPTO}|\s+through\s+{_VNUM}))",
+                     text, re.I):
+        return None
+
+    def nums(pat):
+        return [n for m in re.finditer(pat, text, re.I)
+                for n in re.findall(r"\d+(?:\.\d+)*", m.group(1))]
+    fixed = (nums(rf"\b(?:fixed|patched|resolved)\s+in\s+(?:[A-Za-z][\w.+-]*\s+){{0,3}}({_VLIST})")
+             + nums(rf"\b(?:prior\s+to|before)\s+(?:versions?\s+)?({_VLIST})"))
+    upto = (nums(rf"({_VNUM}){_UPTO}")
+            + nums(rf"\b(?:through|up\s+to(?:\s+and\s+including)?)\s+(?:versions?\s+)?({_VLIST})"))
+    def cut(x):  # "3.13 and earlier" is the whole 3.13 line: compare at its precision
+        return Version(".".join(version.split(".")[:len(x.split("."))]))
+    try:
+        v = Version(version)
+        return any(v < Version(f) for f in fixed) or any(cut(x) <= Version(x) for x in upto)
+    except InvalidVersion:
+        return None
+
+
+def _text_said(text: str, name: str, version: str):
+    """`_text_affects` under the product's name and the project names
+    vendor_kb.json lists for it: "In CPython 3.13 and earlier" is a Python
+    bound. Any name saying affected wins."""
+    said = [_text_affects(text, n, version) for n in
+            (name, *decide.KB.get(name.lower(), {}).get("nvd_keywords", ()))]
+    return True if True in said else False if False in said else None
+
+
+def _mark_unaffected(rows: list, names, asked, lookups: int = 5) -> None:
+    """Tag advisories that are about other versions than the one asked.
+
+    "Is react 16.0.0 safe?" said Patch now on CVE-2025-55182: CISA's KEV row
+    names React Server Components and no version, and NVD lists facebook:react
+    19.0.0, 19.1.0, 19.1.1 and 19.2.0 only (2026-12-03). "Is Firefox 161.0
+    safe?" said Patch now on five CVEs NVD had not analysed yet, each "fixed in
+    Firefox 161" by its own text (2026-12-06). A row is tagged when NVD's
+    entries, or failing those the advisory text, place no asked version among
+    the affected ones; the verdict then leaves it out (decide) and the
+    paragraph says it does not apply. NVD rows carry their own entries; others
+    are looked up when the text does not settle it, at most `lookups` of them.
+    Either one saying affected keeps the row counting. Unknown -- no entry or bound for
+    the product, no parse, a failed lookup -- keeps the row counting."""
+    import nvd
+    if not asked or not names:
+        return
+    pairs = [(n, v) for n in names for v in asked]
+    clear = lambda said: False in said and True not in said  # noqa: E731
+    for r in rows:
+        text = " ".join(str(r.get(k) or "") for k in ("title", "detail", "text"))
+        said = [_text_said(text, n, v) for n, v in pairs]
+        cpe = r.get("cpe")
+        if cpe is None and not clear(said):
+            m = _CVE_ID.search(f"{r.get('cve_id') or ''} {r.get('url') or ''}")
+            if m and lookups > 0:
+                lookups -= 1
+                cpe = nvd.lookup_cpes(m.group(0).upper())
+        if cpe:
+            # Either source saying affected keeps the row: NVD's CPE list can
+            # be partial ("Node.js before 18.20.1, 20.x before 20.12.1" filed
+            # under 18.20.0 alone), and the text can miss a branch NVD lists.
+            said += [nvd.affects(cpe, n, v) for n, v in pairs]
+        if clear(said):
+            r["unaffected"] = ", ".join(asked)
 
 
 def _show_cve(rows: list, limit: int) -> list:
