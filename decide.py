@@ -65,7 +65,7 @@ COLLAPSE = {"patch_urgently": "act", "update_with_caveat": "act", "safe": "act",
 # Source classes, by what a document can be evidence *of*. Mirrors TIER1/TIER2
 # in multiagent_rag_v3 but split one level finer: an advisory and a release
 # note are both tier 1 and carry different obligations.
-ADVISORY = frozenset({"cisa_kev", "circl_cve", "nvd", "cve"})
+ADVISORY = frozenset({"cisa_kev", "nvd", "cve"})
 RELEASE = frozenset({"vendor_releases", "releases", "llm_releases", "apple_rss"})
 COMMUNITY = frozenset({"vendor_reddit", "reddit_live", "reddit_search",
                        "google_news", "news_feeds", "github", "local"})
@@ -583,7 +583,12 @@ def decide(pool: Sequence[dict], question: str, vendors: Iterable[str] = (),
     # `legacy`: a KEV entry the console shows as history (added over a year
     # ago, app_1._show_cve). Java's 2013 JRE rows said Patch now on a question
     # about the newest Java (sweep, 2026-11-23).
-    advisories = [d for d in advisories if not _stale(d, pool, asked) and not d.get("legacy")]
+    # `unaffected`: NVD, or the advisory's own "fixed in" text, places the CVE
+    # in other versions of the product than the one asked
+    # (app_1._mark_unaffected). KEV rows carry no range, so "Is react 16.0.0
+    # safe?" said Patch now on a React 19-only flaw.
+    advisories = [d for d in advisories if not _stale(d, pool, asked)
+                  and not d.get("legacy") and not d.get("unaffected")]
     releases = [d for d in on_version if d.get("source") in RELEASE]
     reports = [d for d in on_version
                if d.get("source") in COMMUNITY and _PROBLEM_RE.search(_text(d))]
@@ -636,10 +641,12 @@ def decide(pool: Sequence[dict], question: str, vendors: Iterable[str] = (),
                         f"{len(reports)} community reports of a problem from {posters} "
                         f"posters and no newer "
                         f"release note saying it is fixed")
-    # Both verdicts below stand on something *not* being in the pool: a caveat
-    # on fewer than K reports (else hold), safe on that and no advisory.
-    caveat = bool(caveats or (reports and fix_releases))
-    needs = {"community"} if caveat else {"cve", "community"} if releases else set()
+    # Both verdicts below stand on something *not* being in the pool: fewer
+    # than K reports (else hold) and no advisory (else patch_urgently). A
+    # caveat used to skip the advisory check as "also act", but "update, mind
+    # the breaking change" invites waiting where an exploited CVE says not to.
+    # Caveats and fix releases are releases, so `releases` covers both.
+    needs = {"cve", "community"} if releases else set()
     blind = sorted(unchecked & needs)
     if blind:
         return Decision("insufficient_evidence", [], obligations, "evidence_insufficient",
