@@ -314,7 +314,14 @@ def _flaw(text: str, product: str) -> str:
     """ "Use after free in Performance in Google Chrome prior to 156..." ->
     "use after free in Performance": the flaw and its component, no boilerplate."""
     t = _KERNEL_LEAD.sub("", text or "")
-    t = re.split(r"\s+(?:prior to|before)\s+|\s+allow(?:ed|s)\s+", t, 1)[0]
+    # CISA KEV's house style: "Google Chromium V8 contains a type confusion
+    # vulnerability that allows ..." headlined as "google Chromium V8 contains
+    # ..." three times over ("What bugs were fixed in Chrome recently?").
+    t = re.sub(r"^(?:[A-Z][\w.-]*\s+){1,5}contains\s+(?:an?\s+)?", "", t)
+    # Mozilla's: "Use-after-free in the XML component. This vulnerability was
+    # fixed in Firefox 161, ..." ran on into the next flaw in the headline.
+    t = re.split(r"\s+(?:prior to|before)\s+|\s+allow(?:ed|s)\s+|\s+that\s+(?:could|can|may|allows?)\s+"
+                 r"|\.\s+(?=[A-Z])", t, 1)[0]
     if product:
         t = re.sub(rf"\s+in\s+(?:Google\s+)?{re.escape(product)}\b.*$", "", t, flags=re.I)
     t = _clean(t, 70).rstrip(".")
