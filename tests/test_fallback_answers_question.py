@@ -54,3 +54,33 @@ def test_only_a_stable_channel_is_named():
     head = {"product": "linux", "version": "7.3.0", "channel": "minor"}
     text = deterministic_paragraph("What is the latest Linux version?", [REL], headline=head)
     assert text.startswith("The latest linux release is v7.3.0.")
+
+
+def _adv(n, date):
+    return Evidence(f"Security Advisory - CVE-2026-{n}, {date}", "advisory", f"CVE-2026-{n}", date=date)
+
+
+def test_a_latest_cve_question_names_the_newest_and_lists_newest_first():
+    # Sweep 8 (2026-12-03): "What is the latest Linux CVE?" listed ten advisories
+    # in feed order (Nov 20, Dec 3, Nov 30, Sep 24...) and never said which.
+    rows = [_adv(1, "2026-11-20"), _adv(2, "2026-12-03"), _adv(3, "2026-09-24"),
+            _adv(4, "2026-12-03"), _adv(5, "")]
+    text = deterministic_paragraph("What is the latest Linux CVE?", rows)
+    assert text.startswith("The newest advisories, dated 2026-12-03, are "
+                           "“CVE-2026-2” [Security Advisory - CVE-2026-2, 2026-12-03] and "
+                           "“CVE-2026-4” [Security Advisory - CVE-2026-4, 2026-12-03].")
+    order = sorted(rows, key=lambda r: text.index(f"[{r.label}]", text.index("record(s) apply")))
+    assert [r.title for r in order] == ["CVE-2026-2", "CVE-2026-4", "CVE-2026-1", "CVE-2026-3", "CVE-2026-5"]
+
+
+def test_one_newest_advisory_is_named_alone():
+    text = deterministic_paragraph("Newest Linux CVE?", [_adv(1, "2026-11-20"), _adv(2, "2026-12-03")])
+    assert text.startswith("The newest advisory is “CVE-2026-2” "
+                           "[Security Advisory - CVE-2026-2, 2026-12-03], dated 2026-12-03.")
+
+
+def test_a_security_question_not_asking_for_the_newest_gets_no_newest_line():
+    text = deterministic_paragraph("Any security vulnerabilities in Linux?",
+                                   [_adv(1, "2026-11-20"), _adv(2, "2026-12-03")])
+    assert "newest" not in text
+    assert text.index("CVE-2026-2, 2026-12-03]") < text.index("CVE-2026-1, 2026-11-20]")

@@ -96,6 +96,11 @@ def test_precedence_down_now_over_compare():
     ("Is requests 2.31.0 safe? (pip)", ("requests", "PyPI", "2.31.0")),
     ("npm install left-pad 1.3.0 safe?", ("left-pad", "npm", "1.3.0")),
     ("Is it safe?", None),
+    # A version just before the cue was read as the package's name, so the
+    # lookup failed with "4.17.20 not found on npm" (2026-12-02).
+    ("Is lodash 4.17.20 npm safe?", ("lodash", "npm", "4.17.20")),
+    ("Is the lodash v4.17.20 package safe?", ("lodash", None, "4.17.20")),
+    ("Is requests 2.31.0 pip safe?", ("requests", "PyPI", "2.31.0")),
 ])
 def test_package_ref(q, want):
     assert L.package_ref(q) == want
@@ -809,3 +814,43 @@ def test_past_tense_outage_questions_are_incidents(q):
 ])
 def test_outage_cues_leave_regression_and_howto_questions_alone(q, want):
     assert L.kind(q) == want
+
+
+# ─────────────────────────────────────────── products and regions name the vendor
+
+@pytest.mark.parametrize("q,vendor", [
+    ("Why were GCS uploads failing in us-central1?", "google cloud"),
+    ("Why was europe-west2 down?", "google cloud"),
+    ("Why did EC2 in ap-northeast-1 go down in 2019?", "aws"),
+    ("Why did Seamless SSO and Entra Connect Sync fail in 2025?", "azure"),
+    ("Why did the 1.1.1.1 DNS resolver stop working on 14 July 2025?", "cloudflare"),
+    ("Why were Jira and Confluence sites down for weeks?", "atlassian"),
+    ("Why did the Outlook.com sign-in break in 2024?", "microsoft"),
+    # The vendor's own name wins over its product's.
+    ("Was the GitHub Actions outage a GitHub problem?", "github"),
+])
+def test_a_product_or_region_names_its_vendor(q, vendor):
+    assert L.incident_product(q) == vendor
+    assert L.kind(q) == "incident"
+
+
+@pytest.mark.parametrize("q,want", [
+    # The asker's own job, or no time and no place, stays where it was.
+    ("Why did my S3 upload fail in us-east-1?", None),
+    ("Why was my BigQuery job failing in us-central1?", None),
+    ("Is Jira worth it in 2025?", None),
+    ("Why did Jira crash after the update?", None),
+    # Bare words that only sometimes mean the product are not aliases.
+    ("Why did the teams fail in 2024?", None),
+])
+def test_product_aliases_leave_other_questions_alone(q, want):
+    assert L.kind(q) == want
+
+
+def test_a_google_cloud_product_reads_the_google_cloud_history(monkeypatch):
+    _json_by_url(monkeypatch, {"status.cloud.google.com/incidents.json": ([
+        {"external_desc": "Cloud Storage errors in us-central1.", "begin": "2026-10-20T06:00:00+00:00",
+         "uri": "incidents/abc"}], None)})
+    _search_returns(monkeypatch, [])
+    docs, meta = L.fetch("incident", "Why were GCS uploads failing in us-central1?")
+    assert docs[0]["first_party"] and meta["source"].startswith("Google Cloud status history")

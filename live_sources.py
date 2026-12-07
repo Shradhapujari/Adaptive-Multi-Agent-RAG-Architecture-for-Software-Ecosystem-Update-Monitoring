@@ -67,9 +67,12 @@ _PKG_CUE = re.compile(r"\b(?:package|library|module|npm|pip|pypi)\b", _I)
 _SAFETY = re.compile(r"\b(?:safe|unsafe|vulnerab\w*|secure|malicious|compromised|backdoor\w*|cves?)\b", _I)
 _DOWN = re.compile(r"\b(?:is|are)\b.*\bdown\b|\bdown (?:right )?now\b|\bnot (?:working|loading)\b", _I)
 _INCIDENT = re.compile(r"\b(?:outages?|incidents?|went down|was down|disruptions?|downtime)\b", _I)
+# One clause: up to a sentence end. A dot inside a name ("1.1.1.1",
+# "Outlook.com") does not end it.
+_CLAUSE = r"(?:[^.?!]|\.(?=\w))"
 # "Why did AWS go down?", "Why was GitHub down in 2018?": the past tense with
 # words between. Gated in _service_down.
-_WENT_DOWN = re.compile(r"\b(?:go|gone|went|was|were|been)\b[^.?!]{0,40}?\bdown\b", _I)
+_WENT_DOWN = re.compile(r"\b(?:go|gone|went|was|were|been)\b" + _CLAUSE + r"{0,40}?\bdown\b", _I)
 # A phrasal "slow down" / "shutting down" is a machine after an update, not a
 # service outage: left to the feed path.
 _PHRASAL_DOWN = re.compile(r"\b(?:slow|shut|break|broke|back|turn|count|calm|cool|wind|scal|cut"
@@ -79,7 +82,7 @@ _OWN = re.compile(r"\b(?:my|our|mine|i|i'm|we)\b", _I)
 # "Why did Git operations fail on GitHub in November 2025?": a past failure.
 # "What happened with CrowdStrike in July 2024?" needs the date right after the
 # name: "What happened to Microsoft's stock in 2024?" is not an outage.
-_PAST_FAILURE = re.compile(r"\b(?:did|was|were)\b[^.?!]*\b(?:fail\w*|break|broke|broken"
+_PAST_FAILURE = re.compile(r"\b(?:did|was|were)\b" + _CLAUSE + r"*\b(?:fail\w*|break|broke|broken"
                            r"|stop(?:ped)? working|crash\w*)\b"
                            r"|\bwhat happened (?:with|to) (?:the )?[\w.]+(?: [\w.]+)? (?:in|on|during)\b", _I)
 # A stated date: a year or a month name. "recently" is not one: "What happened
@@ -93,6 +96,12 @@ _CHOOSE = re.compile(r"\bshould i (?:use|pick|choose|go with|learn)\b.*\bor\b"
 # "Postgres or MySQL for a new project?": two capitalised names either side of "or".
 _A_OR_B = re.compile(r"\b[A-Z][\w.+#-]* or [A-Z][\w.+#-]*")
 _COMPAT = re.compile(r"\bcompatib\w*|\bworks? with\b|\bdoes \S+(?: \S+)? support\b", _I)
+# Two catalog products and how they sit together: "Does Docker work on macOS?",
+# "macOS plus Docker", "Will macOS 26 break Docker Desktop?". Read only when
+# grounding found two products, so "works on my machine" is not one. No bare
+# "with"/"and": "Any issues with Chrome and Firefox?" asks about each.
+_PAIR_COMPAT = re.compile(r"\b(?:on|plus|under|together|alongside|work\w*|run(?:s|ning)?"
+                          r"|break\w*|broke\w*|support\w*)\b", _I)
 _HOWTO = re.compile(r"\bhow (?:do|can|to|should)\b|\berror\b|\bfix\b|\bexception\b|\bfailed\b", _I)
 _ERRNO = re.compile(r"\bE[A-Z]{3,}\b")          # EACCES, ENOENT: case-sensitive
 # "Is zoom better or teams?": lowercase names slip past _A_OR_B.
@@ -146,7 +155,9 @@ def package_ref(query: str) -> Optional[Tuple[str, Optional[str], Optional[str]]
     for rx in (_INSTALL, _BEFORE_CUE, _IS_VERSIONED):
         for m in rx.finditer(query):
             cand = m.group(m.lastindex).lower()
-            if cand not in _NOT_A_NAME:
+            # "Is lodash 4.17.20 npm safe?": the word before the cue is the
+            # version; the name is found by _IS_VERSIONED instead.
+            if cand not in _NOT_A_NAME and not re.fullmatch(r"v?\d+(?:\.\d+)*", cand):
                 name = cand
                 break
         if name:
@@ -160,9 +171,10 @@ def package_ref(query: str) -> Optional[Tuple[str, Optional[str], Optional[str]]
 
 def _service_failed(q: str) -> bool:
     """A past failure at a service with its own incident source, at a stated
-    time, not the asker's own, with no update in the question (an update
+    time or in a named region, not the asker's own, with no update in the question (an update
     keeps the verdict)."""
-    return bool(_PAST_FAILURE.search(q) and incident_product(q) and _STATED_DATE.search(q)
+    return bool(_PAST_FAILURE.search(q) and incident_product(q)
+                and (_STATED_DATE.search(q) or _region_vendor(q))
                 and not _UPDATE_CUE.search(q) and not _OWN.search(q))
 
 
@@ -199,7 +211,7 @@ def kind(query: str, vendors: Sequence[str] = ()) -> Optional[str]:
     if (graph._COMPARE_RE.search(q) or _CHOOSE.search(q) or _A_OR_B.search(q)
             or _BETTER_OR.search(q)):
         return "compare"
-    if _COMPAT.search(q):
+    if _COMPAT.search(q) or (len(set(vendors)) >= 2 and _PAIR_COMPAT.search(q)):
         return "compat"
     if _HOWTO.search(q) or _ERRNO.search(q):
         return "howto"
@@ -357,11 +369,39 @@ INCIDENT_DOMAINS = {
 }
 
 
+# Products asked about by their own name: "GCS uploads", "Entra sign-in",
+# "the 1.1.1.1 resolver". Each reads its vendor's incident history. Only
+# names that mean the product: "Teams", "Lambda" or "Workers" alone do not.
+INCIDENT_ALIASES = {
+    "google cloud": ("gcs", "google cloud storage", "vertex ai", "bigquery", "gke",
+                     "compute engine", "cloud run", "cloud sql"),
+    "aws": ("amazon s3", "s3", "ec2", "kinesis", "cloudfront", "dynamodb", "route 53",
+            "amazon web services"),
+    "azure": ("entra", "azure ad", "seamless sso", "front door"),
+    "microsoft": ("microsoft 365", "office 365", "m365", "outlook.com", "microsoft teams"),
+    "cloudflare": ("1.1.1.1", "workers kv"),
+    "atlassian": ("jira", "confluence", "bitbucket"),
+    "github": ("github actions", "github pages", "copilot"),
+}
+# A cloud region names its vendor and places the failure: us-central1 and
+# europe-west2 are Google Cloud, us-east-1 and ap-northeast-1 are AWS.
+_REGIONS = (("google cloud", re.compile(
+                r"\b(?:us|europe|asia|australia|northamerica|southamerica|me|africa)-[a-z]+\d\b", _I)),
+            ("aws", re.compile(r"\b(?:us|eu|ap|sa|ca|me|af|il|mx)-[a-z]+-\d\b", _I)))
+
+
+def _region_vendor(q: str) -> Optional[str]:
+    return next((v for v, rx in _REGIONS if rx.search(q)), None)
+
+
 def incident_product(query: str) -> Optional[str]:
-    """The vendor with a known first-party incident source the question names."""
+    """The vendor with a known first-party incident source the question
+    names: by its own name, by one of its products, or by one of its regions."""
     q = (query or "").lower()
-    return next((p for p in (*STATUS_HOSTS, *INCIDENT_DOMAINS)
-                 if re.search(rf"\b{re.escape(p)}\b", q)), None)
+    named = lambda p: re.search(rf"\b{re.escape(p)}\b", q)  # noqa: E731
+    return (next((p for p in (*STATUS_HOSTS, *INCIDENT_DOMAINS) if named(p)), None)
+            or next((v for v, ps in INCIDENT_ALIASES.items() if any(named(p) for p in ps)), None)
+            or _region_vendor(q))
 
 
 def _vendor_page(d: dict, mine: Sequence[str]) -> bool:

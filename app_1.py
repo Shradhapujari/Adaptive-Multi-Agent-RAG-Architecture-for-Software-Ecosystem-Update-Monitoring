@@ -27,12 +27,15 @@ University of the Pacific — Agentic AI Research — 2026
 
 import streamlit as st
 import requests
+import http_deadline  # noqa: F401 -- caps every requests call at a wall-clock deadline
 import json
+import os
+import threading
 import urllib.request
 import re
 import time
 from contextlib import nullcontext
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import date, datetime
 from functools import lru_cache
@@ -559,11 +562,79 @@ def _step(label: str, show: bool):
     return st.spinner(label) if show else nullcontext()
 
 
-def terminal_sources(query: str, rewritten: str, already: list):
+# No step may hold the page longer than this. requests' own timeout is per
+# read, so a feed that drips a byte at a time never trips it (releasetrain.io,
+# live, 2026-12-03: a 40 s spinner); only a deadline on the whole step does.
+STEP_TIMEOUT = float(os.environ.get("MARAG_STEP_TIMEOUT", "10"))
+TIMED_OUT = "couldn't get an answer in time"
+_LATE = object()
+
+
+class StepTimeout(Exception):
+    """A step the answer cannot be given without ran past STEP_TIMEOUT."""
+
+
+def _spawn(fn):
+    """Start `fn` on its own thread; `_collect` waits for it.
+
+    The thread is abandoned at the deadline, not killed: Python cannot stop a
+    blocked socket read from outside.
+    ponytail: an abandoned fetch still finishes in the background and its
+    result is dropped; a process pool if those ever pile up.
+    """
+    box: dict = {}
+    ctx = copy_context()   # the run's outage log is a ContextVar
+
+    def work():
+        try:
+            box["value"] = ctx.run(fn)
+        except BaseException as e:  # noqa: BLE001 -- re-raised on the caller's thread
+            box["error"] = e
+
+    t = threading.Thread(target=work, daemon=True)
+    try:   # cached Streamlit calls inside the step need the script's context
+        from streamlit.runtime.scriptrunner import add_script_run_ctx
+        add_script_run_ctx(t)
+    except Exception:  # noqa: BLE001 -- bare mode (tests) has none to add
+        pass
+    t.start()
+    return t, box
+
+
+def _collect(job, default=_LATE, seconds: Optional[float] = None):
+    """The job's value, its error re-raised, or `default` past the deadline."""
+    t, box = job
+    t.join(max(0.0, STEP_TIMEOUT if seconds is None else seconds))
+    if t.is_alive():
+        return default
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def _within(fn, default=_LATE, seconds: Optional[float] = None):
+    """`fn()`, or `default` once it has run past the step deadline."""
+    return _collect(_spawn(fn), default, seconds)
+
+
+# The shared fetch in two steps under the one deadline. KEV answers in 0.2 s
+# and Google News in 0.4 s; releasetrain's Reddit query dripped for 5,629 s
+# (live, 2026-12-06), and one `_gather` returns only when its slowest call
+# does, so together the step was dropped on nearly every question. Apple RSS
+# is in neither: this app has no panel for it (see `terminal_sources`).
+# "cve" (releasetrain's CVE query) fills the advisory pool beside KEV, so it
+# rides with the security feeds: in the Reddit half a late call dropped its
+# rows while only community evidence was marked unread.
+SECURITY_KINDS = frozenset({"cisa", "cve", "news"})
+REDDIT_KINDS = frozenset({"vendor_releases", "vendor_reddit", "releases", "llm", "reddit"})
+
+
+def terminal_sources(query: str, rewritten: str, already: list, kinds=None,
+                     agent: str = "Shared sources"):
     """Every source the terminal retrieves from, in this app's pools.
 
     This app had three fetchers, all against releasetrain.io; the terminal has
-    twelve, including Google News, the CISA KEV catalogue and CIRCL. On "What
+    eleven, including Google News and the CISA KEV catalogue. On "What
     broke printing in the latest Windows update?" the two documents that
     answered it were Google News articles, so the app could not answer a
     question the terminal answered well -- and ranking cannot recover a
@@ -583,6 +654,9 @@ def terminal_sources(query: str, rewritten: str, already: list):
     and a date and no version at all, so there is no release row to build. Its
     items are announcements, and this app has no panel that is about them.
 
+    `kinds` limits the fetch (`SECURITY_KINDS`, `REDDIT_KINDS`); a failure is
+    logged against `agent`.
+
     Returns `({"community": [...], "releases": [...], "cve": [...]}, dropped)`;
     the caller adds the drops to the run's screen log.
     """
@@ -595,12 +669,12 @@ def terminal_sources(query: str, rewritten: str, already: list):
         # wording, not the grounder's product names, which are catalogue
         # entries and do not always match the subreddit map's keys.
         src = marag.gather_sources(rewritten or query, original_query=query,
-                                   vendors=marag.extract_vendor(query))
+                                   vendors=marag.extract_vendor(query), kinds=kinds)
     except Exception as e:  # noqa: BLE001 -- a dead source list is not a dead run
         # Recorded, not swallowed: returning empty silently is indistinguishable
         # from "these sources had nothing", which is how a broken source list
         # would go on looking like a thin news day.
-        _record_fetch_error("Shared sources", e)
+        _record_fetch_error(agent, e)
         return {"community": [], "releases": [], "cve": []}, []
     # The advisory catalogues used to swallow their own outages, so a dead
     # CISA KEV feed read as "no exploited CVE" and the verdict came back safe.
@@ -610,7 +684,7 @@ def terminal_sources(query: str, rewritten: str, already: list):
     pools, dropped = {}, []
     for pool, buckets in (("community", ("vendor_reddit", "gen_reddit", "gen_news")),
                           ("releases", ("vendor_releases", "gen_releases", "gen_llm")),
-                          ("cve", ("gen_cve", "gen_cisa", "gen_circl"))):
+                          ("cve", ("gen_cve", "gen_cisa"))):
         out = []
         for bucket in buckets:
             posts = src.get(bucket) or []
@@ -683,10 +757,9 @@ def _release_rows(docs: list) -> list:
 
 # Which evidence class each fetch agent's outage leaves unread. /api/v/ (the
 # Release Notes agent) carries the NVD advisory rows; the app's "CVE" feed is
-# Reddit. ponytail: CIRCL is Apple-only but blocks every product's `safe`;
-# key it by vendor if CIRCL outages ever cost a real answer.
+# Reddit.
 _UNCHECKED_BY_AGENT = {
-    "CISA KEV": {"cve"}, "CIRCL": {"cve"}, "Release Notes": {"cve"},
+    "CISA KEV": {"cve"}, "Release Notes": {"cve"},
     # An NVD outage, or a page crowded with other products (see the NVD loop
     # in run_pipeline), is an unread feed, not an empty one.
     "NVD": {"cve"}, "NVD (crowded)": {"cve"},
@@ -696,7 +769,10 @@ _UNCHECKED_BY_AGENT = {
     # block every `safe`; report them if press ever carries the K reports.
     "Vendor Reddit": {"community"}, "Live Reddit": {"community"},
     "Reddit CVE": {"community"},
-    "Shared sources": {"cve", "community"},
+    # The shared fetch, split (`SECURITY_KINDS`): KEV and the CVE query
+    # fill the advisory pool; the Reddit half holds no advisory feed.
+    "Security feeds": {"cve"},
+    "Shared sources": {"community"},
 }
 
 
@@ -775,7 +851,7 @@ def _decide_pool(results: dict) -> list:
                 "date": d.get("date", ""),
                 # KEV's own vendor/product fields: decide attributes by these;
                 # author: decide counts problem reports by poster.
-                **{k: d[k] for k in ("kev_vendor", "kev_product", "legacy", "author")
+                **{k: d[k] for k in ("kev_vendor", "kev_product", "legacy", "unaffected", "author")
                    if d.get(k)},
             })
     return out
@@ -1019,7 +1095,29 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
         "timing":          {},
         "errors":          [],
         "screened":        [],
+        "timeouts":        [],
     }
+
+    def timed_all(*steps):
+        """Steps run side by side under one deadline: (label, fn, default,
+        outage agent or None) each. Past it a step's `default` stands in and
+        the step is named on screen; a feed (`agent`) is also logged as an
+        outage, so the verdict treats it as unread, never as empty."""
+        jobs = [_spawn(fn) for _, fn, _, _ in steps]
+        end = time.time() + STEP_TIMEOUT
+        outs = []
+        for (label, _, default, agent), job in zip(steps, jobs):
+            out = _collect(job, seconds=end - time.time())
+            if out is _LATE:
+                results["timeouts"].append(label)
+                if agent:
+                    _record_fetch_error(agent, TimeoutError(f"{TIMED_OUT} ({STEP_TIMEOUT:g}s)"))
+                out = default
+            outs.append(out)
+        return outs
+
+    def timed(label: str, fn, default, agent: Optional[str] = None):
+        return timed_all((label, fn, default, agent))[0]
 
     # Step 0 — Temporal Grounder
     # Runs before everything else: retrieval is similarity-based, and no
@@ -1074,7 +1172,10 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
         # expansion, and handing it the resolved date only gets the date
         # copied into a query that then fetches nothing. The grounded
         # phrasing is fetched alongside it, below.
-        rw = rewrite_query(temporal.stripped or query)
+        _rq = temporal.stripped or query
+        rw = timed("Query Rewriter", lambda: rewrite_query(_rq),
+                   Rewrite(_rule_based_rewrite(_rq), mode="rule-based",
+                           note=f"llama3.1: {TIMED_OUT}"))
         rewritten = rw.query
         results["rewrite"] = rw
         results["rewritten_query"] = rewritten
@@ -1139,121 +1240,197 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     pool_limit = max(limit * 10, 50)
     window = temporal if checks["temporal_filter"] else None
 
-    # Step 2 — Community Agent
-    with _step("Community Agent — fetching Reddit feedback...", show_steps):
+    # The Reddit thread the answer leads with is looked up beside the feeds,
+    # not after them: its feed takes 6 to 7 s by itself (2026-12-06).
+    def _find_thread():
+        picked = yesno.fetch_thread(reddit_id) if reddit_id else None
+        if picked is not None:
+            return picked, True
+        return _search_thread(), False
+
+    def _search_thread():
+        subject = _subject_terms(g)
+        # A package isn't a catalog vendor, so nothing below asked the thread to
+        # name it: "Is the requests package safe?" led with an r/aws comment on
+        # RDS MySQL 8.4, matched on "package"/"safe" alone (2026-11-28).
+        pkg = (live_sources.package_ref(query)
+               if live_sources.kind(query, g.vendor_names) == "package_safety" else None)
+        _named = [v for v in g.vendors if not v.via_alias]
+        if subject:
+            # Scoped by the same subject filter the community pool gets, and for
+            # the reason its docstring gives: a product match says the row is about
+            # the right product, not the right subject. The thread is quoted at the
+            # top of the answer, so an off-subject one is the most visible wrong
+            # citation the app can make.
+            #
+            # No subject word, no search: with nothing to check the winner against,
+            # "Any critical Linux updates today?" quoted a Windows/Nobara boot-repair
+            # thread at the top of the answer, because it was the best BM25 row
+            # among threads that name Linux.
+            return yesno.find_thread(
+                query,
+                scope=lambda rows: vendor.filter_community(rows, g.vendors,
+                                                           terms=g.terms),
+                must_mention=subject,
+                # The thread has to name the product, not just sit in its
+                # subreddit (SuperTux in r/linux, see `yesno.find_thread`).
+                # Only products the question names outright, when it names one:
+                # "kernel" grounds Linux by alias, and an r/Android LineageOS
+                # thread naming Linux was quoted as the answer to a Fedora 44
+                # kernel/grub question (demo sweep 7, 2026-12-01).
+                must_name=sorted({n for v in (_named or g.vendors)
+                                  for n in (v.name, v.matched,
+                                            *(a for a, c in vendor._ALIASES.items()
+                                              if c == v.name))} | ({pkg[0]} if pkg else set())))
+        return None
+
+    thread_job, thread_t0 = _spawn(_find_thread), time.time()
+
+    # Steps 2 and 3 — Community and Release Notes Agents
+    # Side by side, under one deadline: back to back they were the 40 s
+    # spinner -- releasetrain.io answers each call in 3 to 11 s (measured
+    # 2026-12-06: community 5 s, shared sources 18 s, releases 4 to 17 s).
+    with _step("Community and Release Notes Agents — fetching live sources...", show_steps):
         t0 = time.time()
-        results["community"] = union_fetch(community_fetch, phrasings,
-                                           pool_limit, window)
+        none_shared = {"community": [], "releases": [], "cve": []}
         # The terminal's twelve sources, unless the run is pinned to the local
         # store. One network burst for both pools: the security sources come
         # back in the same call and are added to the CVE pool in step 4.
-        shared = {"community": [], "releases": [], "cve": []}
-        if source != "store":
-            shared, dropped = terminal_sources(query, rewritten,
-                                               results["community"])
-            results["community"] += shared["community"]
-            results["screened"].extend(dropped)
-        results["timing"]["community"] = round(time.time()-t0, 1)
+        # Each returns its rows instead of writing `results`: a step abandoned
+        # at the deadline must not change the run when it finishes late.
+        def shared_fetch(kinds, agent):
+            if source == "store":
+                return lambda: (none_shared, [])
+            return lambda: terminal_sources(query, rewritten, [], kinds=kinds, agent=agent)
+        community, (sec, sec_dropped), (shared, dropped), releases = timed_all(
+            ("Community", lambda: union_fetch(community_fetch, phrasings, pool_limit, window),
+             [], "Community"),
+            ("Security feeds (CISA KEV, CVE, news)",
+             shared_fetch(SECURITY_KINDS, "Security feeds"),
+             (none_shared, []), "Security feeds"),
+            ("Shared sources (Reddit, releases)",
+             shared_fetch(REDDIT_KINDS, "Shared sources"),
+             (none_shared, []), "Shared sources"),
+            ("Release Notes",
+             lambda: union_fetch(release_fetch, release_phrasings, pool_limit, window),
+             [], "Release Notes"))
+        # Reddit half first, as one fetch ordered its buckets; a row both
+        # halves returned is kept once (an empty url is not an identity).
+        _seen: set = set()
 
-    # Step 3 — Release Notes Agent
-    with _step("Release Notes Agent — fetching live releases...", show_steps):
-        t0 = time.time()
-        results["releases"] = union_fetch(release_fetch, release_phrasings,
-                                          pool_limit, window)
-        # Already fetched and screened in step 2. `/api/c/name/<vendor>` is the
+        def _fresh(d):
+            u = (d.get("url") or "").rstrip("/").lower()
+            return not u or not (u in _seen or _seen.add(u))
+        shared = {k: [d for d in shared[k] + sec[k] if _fresh(d)] for k in none_shared}
+        dropped = dropped + sec_dropped
+        # The shared fetch no longer waits for the community rows, so the
+        # posts both returned are dropped here instead of inside it.
+        _have = {(d.get("url") or "").rstrip("/").lower() for d in community}
+        results["community"] = community + [
+            d for d in shared["community"]
+            if (d.get("url") or "").rstrip("/").lower() not in _have]
+        results["screened"].extend(dropped)
+        # Already fetched and screened above. `/api/c/name/<vendor>` is the
         # vendor catalogue, which this app never asked: it searched
         # `/api/v/?q=` and took whatever came back under the query string.
         # Dedupe on url, but an *empty* url is not an identity: this app's own
         # release rows often have none, and treating "" as one seen key would
         # drop every shared release behind the first of them.
         _have = {u for u in ((r.get("url") or "").rstrip("/").lower()
-                             for r in results["releases"]) if u}
-        results["releases"] += [
+                             for r in releases) if u}
+        results["releases"] = _one_row_per_release(releases + [
             r for r in shared["releases"]
-            if (r.get("url") or "").rstrip("/").lower() not in _have]
-        results["releases"] = _one_row_per_release(results["releases"])
-        results["timing"]["releases"] = round(time.time()-t0, 1)
+            if (r.get("url") or "").rstrip("/").lower() not in _have])
+        # One wall-clock figure for the pair, so the timings still sum to the wait.
+        results["timing"]["community"] = round(time.time()-t0, 1)
+        results["timing"]["releases"] = 0.0
 
     upstream_cve: list = []   # see the NVD block below
     # Step 4 — CVE Agent
     with _step("CVE Agent — fetching security vulnerabilities...", show_steps):
         t0 = time.time()
-        results["cve"] = union_fetch(cve_fetch, phrasings, limit, window)
-        # Live NVD, per detected product: the releasetrain CVE feed is Reddit
-        # and the store's advisories stopped at 2026-10-13. A keyword search
-        # needs a product name (NVD ANDs every word), so no product, no call.
-        if source != "store":
-            import nvd
-            days = _nvd_days(query, temporal)
-            # A component named in the product ("WebRTC ... in Chrome") is
-            # searched as "chrome webrtc" first: NVD ANDs the words, so that
-            # finds Chrome's WebRTC CVEs, which the newest-N "chrome" search
-            # crowded out (2 of 5 citations were WebRTC, 2026-11-19).
-            # A name that is also an ordinary word is searched with the word
-            # that makes it the product: "edge" returned VAPIX Edge and AMD
-            # Versal AI Edge, "microsoft edge" returns Microsoft's.
-            def kw(v) -> str:
-                need = decide.KB.get(v.name, {}).get("name_requires") or []
-                return f"{need[0]} {v.name}" if need else v.name
-            # `nvd_keywords` (vendor_kb.json): the project's own name where the
-            # product's is everyone's. "python" matches every package's CVE, so
-            # the newest page held pip and Flowintel and never CPython's own
-            # tarfile advisory (sweep, 2026-11-26).
-            extra = [x for v in g.vendors[:2] for x in decide.KB.get(v.name, {}).get("nvd_keywords", ())]
-            nvd_limit = max(limit * 4, 20)
-            crowded, kept = [], 0
-            for name in ([f"{kw(v)} {p}" for v in g.vendors[:2] for p in v.parts]
-                         + [kw(v) for v in g.vendors[:2]] + extra):
-                try:
-                    raw = nvd.fetch(name, limit=nvd_limit, days=days,
-                                    retry=checks["nist_retry"], newest_first=checks["nist_sort"])
-                    # Screened like the feed's advisories: NVD's keyword
-                    # search matches "rust" inside "falcon-rust".
-                    mine = _on_subject(raw, g.vendors[:2], strict=checks["vendor_check"])
-                    shared["cve"] = shared["cve"] + mine
-                    kept += len(mine)
-                    if len(raw) >= nvd_limit and not mine:
-                        crowded.append(name)
-                except Exception as e:  # noqa: BLE001 -- recorded, not swallowed
-                    _record_fetch_error("NVD", e)
-            # A full page of other products' CVEs hides any older ones of this
-            # product: finding none of its own there is not evidence of none,
-            # so the verdict must not say Safe on it.
-            if crowded and not kept:
-                _record_fetch_error("NVD (crowded)", RuntimeError(
-                    f"newest {nvd_limit} results for {', '.join(map(repr, crowded))} "
-                    "were all other products; older advisories may be hidden"))
-            # The KEV search is by query word, so "WebRTC" outranked "Edge" and
-            # Google's Chromium WebRTC rows took both slots, then failed the
-            # ownership check; Edge's own rows only appeared for other wordings
-            # ("advisories in Microsoft Edge"). A product with no recent KEV row
-            # among those that arrived is asked for by name, up to five, so its
-            # old entries all show (Edge's five, see `_show_cve`).
-            import multiagent_rag_v3 as _marag
-            for v in g.vendors[:2]:
-                if not any(r.get("kev_vendor") and not _is_stale_kev(r)
-                           and decide.kev_owns(r, [v.name])
-                           for r in results["cve"] + shared["cve"]):
-                    kev_outages = []
-                    shared["cve"] = shared["cve"] + _marag.fetch_cisa_kev(
-                        kw(v), limit=5, outages=kev_outages)
-                    for feed, e in kev_outages:
-                        _record_fetch_error(feed, e)
-            # Edge's records never name a component, but it is built on
-            # Chromium: Chrome's WebRTC CVEs are the engine's. Fetched here,
-            # added after scoping (which would drop them as not naming
-            # Microsoft) and tagged, so they never reach the verdict.
-            for v in g.vendors[:2]:
-                up = decide.KB.get(v.name, {}).get("upstream")
-                for p in (v.parts if up else ()):
+        # Returned, not written to `results`: see step 2.
+        def _cve():
+            extra_cve, upstream = list(shared["cve"]), []
+            rows = union_fetch(cve_fetch, phrasings, limit, window)
+            # Live NVD, per detected product: the releasetrain CVE feed is Reddit
+            # and the store's advisories stopped at 2026-10-13. A keyword search
+            # needs a product name (NVD ANDs every word), so no product, no call.
+            if source != "store":
+                import nvd
+                days = _nvd_days(query, temporal)
+                # A component named in the product ("WebRTC ... in Chrome") is
+                # searched as "chrome webrtc" first: NVD ANDs the words, so that
+                # finds Chrome's WebRTC CVEs, which the newest-N "chrome" search
+                # crowded out (2 of 5 citations were WebRTC, 2026-11-19).
+                # A name that is also an ordinary word is searched with the word
+                # that makes it the product: "edge" returned VAPIX Edge and AMD
+                # Versal AI Edge, "microsoft edge" returns Microsoft's.
+                def kw(v) -> str:
+                    need = decide.KB.get(v.name, {}).get("name_requires") or []
+                    return f"{need[0]} {v.name}" if need else v.name
+                # `nvd_keywords` (vendor_kb.json): the project's own name where the
+                # product's is everyone's. "python" matches every package's CVE, so
+                # the newest page held pip and Flowintel and never CPython's own
+                # tarfile advisory (sweep, 2026-11-26).
+                extra = [x for v in g.vendors[:2] for x in decide.KB.get(v.name, {}).get("nvd_keywords", ())]
+                nvd_limit = max(limit * 4, 20)
+                crowded, kept = [], 0
+                for name in ([f"{kw(v)} {p}" for v in g.vendors[:2] for p in v.parts]
+                             + [kw(v) for v in g.vendors[:2]] + extra):
                     try:
-                        upstream_cve += [{**r, "upstream_of": v.name} for r in nvd.fetch(
-                            f"{up} {p}", limit=max(limit * 4, 20), days=days,
-                            retry=checks["nist_retry"], newest_first=checks["nist_sort"])]
+                        raw = nvd.fetch(name, limit=nvd_limit, days=days,
+                                        retry=checks["nist_retry"], newest_first=checks["nist_sort"])
+                        # Screened like the feed's advisories: NVD's keyword
+                        # search matches "rust" inside "falcon-rust".
+                        mine = _on_subject(raw, g.vendors[:2], strict=checks["vendor_check"])
+                        extra_cve = extra_cve + mine
+                        kept += len(mine)
+                        if len(raw) >= nvd_limit and not mine:
+                            crowded.append(name)
                     except Exception as e:  # noqa: BLE001 -- recorded, not swallowed
                         _record_fetch_error("NVD", e)
+                # A full page of other products' CVEs hides any older ones of this
+                # product: finding none of its own there is not evidence of none,
+                # so the verdict must not say Safe on it.
+                if crowded and not kept:
+                    _record_fetch_error("NVD (crowded)", RuntimeError(
+                        f"newest {nvd_limit} results for {', '.join(map(repr, crowded))} "
+                        "were all other products; older advisories may be hidden"))
+                # The KEV search is by query word, so "WebRTC" outranked "Edge" and
+                # Google's Chromium WebRTC rows took both slots, then failed the
+                # ownership check; Edge's own rows only appeared for other wordings
+                # ("advisories in Microsoft Edge"). A product with no recent KEV row
+                # among those that arrived is asked for by name, up to five, so its
+                # old entries all show (Edge's five, see `_show_cve`).
+                import multiagent_rag_v3 as _marag
+                for v in g.vendors[:2]:
+                    if not any(r.get("kev_vendor") and not _is_stale_kev(r)
+                               and decide.kev_owns(r, [v.name])
+                               for r in rows + extra_cve):
+                        kev_outages = []
+                        extra_cve = extra_cve + _marag.fetch_cisa_kev(
+                            kw(v), limit=5, outages=kev_outages)
+                        for feed, e in kev_outages:
+                            _record_fetch_error(feed, e)
+                # Edge's records never name a component, but it is built on
+                # Chromium: Chrome's WebRTC CVEs are the engine's. Fetched here,
+                # added after scoping (which would drop them as not naming
+                # Microsoft) and tagged, so they never reach the verdict.
+                for v in g.vendors[:2]:
+                    up = decide.KB.get(v.name, {}).get("upstream")
+                    for p in (v.parts if up else ()):
+                        try:
+                            upstream += [{**r, "upstream_of": v.name} for r in nvd.fetch(
+                                f"{up} {p}", limit=max(limit * 4, 20), days=days,
+                                retry=checks["nist_retry"], newest_first=checks["nist_sort"])]
+                        except Exception as e:  # noqa: BLE001 -- recorded, not swallowed
+                            _record_fetch_error("NVD", e)
+            return rows, extra_cve, upstream
+        results["cve"], shared["cve"], upstream_cve = timed(
+            "CVE", _cve, ([], list(shared["cve"]), []), agent="NVD")
         # Already fetched and screened in step 2. The app's own CVE feed is
-        # Reddit; these are the advisory catalogues (CISA KEV, CIRCL) the
+        # Reddit; these are the advisory catalogue (CISA KEV) the
         # terminal reads and this app had no fetcher for. Deduped on url as
         # step 3 does: the same KEV entry arriving twice made the verdict say
         # "10 advisory document(s)" over 8 distinct ones (2026-10-27).
@@ -1389,7 +1566,11 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     results["yesno"] = None
     # A thread the user picked is the thread; otherwise search for one only
     # when the question is shaped to be answered off comments at all.
-    thread = yesno.fetch_thread(reddit_id) if reddit_id else None
+    found, picked = _collect(thread_job, (None, False),
+                             seconds=STEP_TIMEOUT - (time.time() - thread_t0))
+    if thread_job[0].is_alive():
+        results["timeouts"].append("Community thread")
+    thread = found if picked else None
     # `is_title=True`: what the user typed is the question itself, the same
     # shape a post's title is, not prose with a question somewhere inside it.
     # A picked thread is judged by its title or body -- "fedora update" carries
@@ -1403,39 +1584,8 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     # comment is the community's answer to *any* software question, and it is
     # what the presenter now leads the answer with. The tally below stays
     # gated -- counting stances only makes sense on a yes/no question.
-    subject = _subject_terms(g)
-    # A package isn't a catalog vendor, so nothing below asked the thread to
-    # name it: "Is the requests package safe?" led with an r/aws comment on
-    # RDS MySQL 8.4, matched on "package"/"safe" alone (2026-11-28).
-    pkg = (live_sources.package_ref(query)
-           if live_sources.kind(query, g.vendor_names) == "package_safety" else None)
-    _named = [v for v in g.vendors if not v.via_alias]
-    if thread is None and subject:
-        # Scoped by the same subject filter the community pool gets, and for
-        # the reason its docstring gives: a product match says the row is about
-        # the right product, not the right subject. The thread is quoted at the
-        # top of the answer, so an off-subject one is the most visible wrong
-        # citation the app can make.
-        #
-        # No subject word, no search: with nothing to check the winner against,
-        # "Any critical Linux updates today?" quoted a Windows/Nobara boot-repair
-        # thread at the top of the answer, because it was the best BM25 row
-        # among threads that name Linux.
-        thread = yesno.find_thread(
-            query,
-            scope=lambda rows: vendor.filter_community(rows, g.vendors,
-                                                       terms=g.terms),
-            must_mention=subject,
-            # The thread has to name the product, not just sit in its
-            # subreddit (SuperTux in r/linux, see `yesno.find_thread`).
-            # Only products the question names outright, when it names one:
-            # "kernel" grounds Linux by alias, and an r/Android LineageOS
-            # thread naming Linux was quoted as the answer to a Fedora 44
-            # kernel/grub question (demo sweep 7, 2026-12-01).
-            must_name=sorted({n for v in (_named or g.vendors)
-                              for n in (v.name, v.matched,
-                                        *(a for a, c in vendor._ALIASES.items()
-                                          if c == v.name))} | ({pkg[0]} if pkg else set())))
+    if thread is None and not picked:
+        thread = found
     if thread is not None:
         results["thread"] = thread
         results["top_comment"] = yesno.top_comment(thread)
@@ -1478,6 +1628,9 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     # retry edge only fires when every feed came back empty -- which is the
     # one case where fetching again could change the answer.
     t0 = time.time()
+    if source != "store":   # a replay reads nothing live
+        _mark_unaffected(results["cve"] + (results.get("decision_advisories") or []),
+                         g.vendor_names, extract_versions(query, multipart_only=True))
     pool = _decide_pool(results)
     shown = sum(len(results.get(k) or []) for k in ("community", "releases", "cve"))
     # An empty pool is not a degraded fetch: the documents came back and were
@@ -1523,13 +1676,18 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     if web_fallback:
         t0 = time.time()
         import websearch
-        web_docs, meta = websearch.trusted(query, g.vendor_names, limit=limit)
+        web_docs, meta = timed(
+            "Web search", lambda: websearch.trusted(query, g.vendor_names, limit=limit),
+            ([], {"backend": True, "n": 0, "hosts": [], "error": TIMED_OUT}))
         results["web"] = (results.get("web") or []) + web_docs
         results["web_search"] = meta
         results["timing"]["web_search"] = round(time.time() - t0, 2)
     if live_kind and live_kind != "package_safety":
         t0 = time.time()
-        live_docs, meta = live_sources.fetch(live_kind, query)
+        live_docs, meta = timed(
+            "Live source", lambda: live_sources.fetch(live_kind, query),
+            ([], {"kind": live_kind, "source": "live source", "n": 0,
+                  "error": TIMED_OUT, "resolved": False}))
         results["live"] = meta | {"answer_only": live_sources.answer_only(live_kind, query)}
         # When the live answer is the answer, it goes first: the paragraph
         # cites only the first few web docs. Otherwise it is extra context.
@@ -1555,6 +1713,12 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
         if k not in (None, "package_safety") and live_sources.answer_only(k, query):
             results["decision"] = None
             results["verdictless_kind"] = k
+    # Two products and how they sit together ("Docker on macOS") is its own
+    # question: neither product's release lookup answers it, only a document
+    # that names both does.
+    if (results["decision"] is None and len(g.vendor_names) >= 2
+            and (live_kind or results.get("verdictless_kind")) == "compat"):
+        results["compat"] = _compat_scope(results, g.vendor_names)
     # GR-2 fires only when the local lake was ABSENT on a *healthy* fetch: the
     # documents came back and none was about the asked product. A degraded
     # fetch is the rewrite-retry case, not a web-search case, and a verdict that
@@ -1563,9 +1727,9 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
         t0 = time.time()
         import websearch
         tr = results.get("temporal")
-        web_docs, meta = websearch.fallback(
+        web_docs, meta = timed("Web fallback", lambda: websearch.fallback(
             websearch.fallback_query(query, getattr(tr, "window", None), bool(g.vendor_names)),
-            limit=limit)
+            limit=limit), ([], {"used": False, "n": 0}))
         results["web_fallback"] = meta
         # The web feeds the answer paragraph, never the verdict. A second gate
         # run over these docs used to replace the decision here, but decide has
@@ -1601,6 +1765,34 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
             return again
 
     return results
+
+
+def _compat_scope(results: dict, names: list) -> dict:
+    """Narrow the feed pools to documents naming two or more of `names`, and
+    report {products, latest: {name: release row}, both: documents kept}.
+
+    A row's own product counts as a mention, so a Docker release whose notes
+    say "macOS" stays. `latest` is read before the cut: each product's newest
+    release is context for the reader, not evidence of compatibility.
+    ponytail: catalog names only, so "Mac" for macOS is missed; add
+    grounding's aliases if a real question shows it.
+    """
+    pats = [re.compile(rf"(?<![\w-]){re.escape(n)}(?![\w-])", re.I) for n in names]
+
+    def both(d: dict) -> bool:
+        text = " ".join(str(v) for v in d.values() if isinstance(v, str))
+        return sum(bool(p.search(text)) for p in pats) >= 2
+
+    latest = {}
+    for n in names:
+        row = _latest_release([r for r in results.get("releases") or []
+                               if str(r.get("product") or "").strip().lower() == n], "")
+        if row:
+            latest[n] = row
+    for pool in ("community", "releases", "cve"):
+        results[pool] = [d for d in results.get(pool) or [] if both(d)]
+    return {"products": list(names), "latest": latest,
+            "both": sum(len(results[k]) for k in ("community", "releases", "cve"))}
 
 
 def _step_ms(state) -> Dict[str, int]:
@@ -1733,9 +1925,35 @@ def _one_line(text: str) -> str:
     published half a quote -- `says \u201cI had a similar issue on a Windows 2019
     server.` -- with the closing quote and the citation gone.
     """
-    plain = _CITE.sub("", _strip_template_header(text or "")).strip()
+    raw = _strip_template_header(text or "")
+    first, _items = answer_agent.split_summary(raw)
+    if first and _forum_quote(first):
+        alt = next((s for s in _sentences(" ".join(raw.split()))
+                    if not _forum_quote(s) and not re.match(r"\d+[.)]\s", s)), "")
+        return _CITE.sub("", alt).strip() or FORUM_ONLY
+    plain = _CITE.sub("", raw).strip()
     head, _items = answer_agent.split_summary(plain)
     return head or answer_agent._one_sentence(plain) or "No answer could be composed."
+
+
+# A Reddit comment is somebody's opinion, not the answer: "The top-voted Reddit
+# answer to this question says “I had a similar issue on a Windows 2019
+# server.”" sat in the headline slot, bigger than the verdict's reason.
+FORUM_ONLY = ("The only direct answer is a Reddit comment, not a vendor source; "
+              "it is quoted under Read more.")
+_QUOTED = re.compile(r"“[^”]*”|\"[^\"]*\"")
+_FORUM = re.compile(r"\breddit\b|(?<!\w)[ru]/\w|\btop[- ]voted\b|\bcomment(?:er)?s?\b|"
+                    r"\bupvotes?\b|\bthread\b", re.I)
+
+
+def _forum_quote(sentence: str) -> bool:
+    """A sentence that is a quoted forum post plus a frame: a quotation, the
+    sentence or its citation naming Reddit, and at most a dozen words outside
+    the quotes ("The top-voted Reddit answer to this question says" is nine)."""
+    s = (sentence or "").strip()
+    if not (_QUOTED.search(s) and _FORUM.search(s)):
+        return False
+    return len(_QUOTED.sub(" ", _CITE.sub("", s)).split()) <= 12
 
 
 def _answer_line(results: dict, text: str) -> str:
@@ -1751,6 +1969,8 @@ def _answer_line(results: dict, text: str) -> str:
     lead = answer_agent.verdict_lead(results.get("decision"))
     body = text[len(lead):] if lead and (text or "").startswith(lead) else (text or "")
     line = _one_line(body) if body.strip() else ""
+    if line == FORUM_ONLY and results.get("decision"):
+        line = ""  # the verdict's own reason leads instead (_tab_short)
     ex = results.get("extracted") or {}
     if ex.get("grounded"):
         line = (f"{ex['value']} — read by {ex['model'] or 'the model'} from "
@@ -1771,7 +1991,8 @@ def render_answer(presented, *, key: str = "", lead: str = "") -> None:
     stripped from the headline so the answer does not say it twice.
     """
     head, items = answer_agent.split_summary(presented.text)
-    head = _CITE.sub("", head) if head else presented.text
+    head = (_one_line(presented.text) if _forum_quote(head)
+            else _CITE.sub("", head) if head else presented.text)
     if lead and head.startswith(lead):
         head = head[len(lead):].strip()
     if head:
@@ -2407,7 +2628,9 @@ def _show_feed_tiles(results: dict) -> bool:
     feed row then (answer_agent.collect_evidence), and "Latest release
     v26288…" over a Zoom-vs-Teams comparison read as part of it (2026-11-21)."""
     return (bool(getattr(results.get("grounding"), "vendors", None))
-            and not (results.get("live") or {}).get("answer_only"))
+            and not (results.get("live") or {}).get("answer_only")
+            # Two products: one "Latest release" tile would be one of them.
+            and not results.get("compat"))
 
 
 def _needs_live_note(query: str, live: bool) -> Optional[str]:
@@ -2430,9 +2653,16 @@ def _needs_live_note(query: str, live: bool) -> Optional[str]:
     if k in ("news", "general") and not g.vendors:
         return None
     return (f"This asks {_NEEDS_LIVE[k]}, which the release and advisory feeds "
-            "can't answer, so I haven't searched. Turn on "
-            "**Web search for questions the feeds can't answer** in Settings to check "
-            "a live source.")
+            "can't answer, so I haven't searched.")
+
+
+def _compat_caption(cp: dict) -> str:
+    """"Compatibility question (Docker + macOS): 3 feed document(s) name both.
+    No patch verdict. Latest: Docker v29.1.0, macOS v26.1." """
+    names = " + ".join(vendor.pretty(n) for n in cp["products"])
+    latest = ", ".join(f"{vendor.pretty(n)} v{r.get('version')}" for n, r in cp["latest"].items())
+    return (f"Compatibility question ({names}): {cp['both']} feed document(s) name both. "
+            "No patch verdict." + (f" Latest: {latest}." if latest else ""))
 
 
 def _tab_short(results: dict, presented=None) -> None:
@@ -2449,6 +2679,8 @@ def _tab_short(results: dict, presented=None) -> None:
         st.markdown(f"### {line or 'See the sources below'}")
         st.caption(f"{live_sources.KIND_LABEL.get(live['kind'], live['kind'])} question → "
                    f"{live['source']}" + (f" — {live['error']}" if live.get("error") else ""))
+        if results.get("compat"):
+            st.caption(_compat_caption(results["compat"]))
         return
     asks_value = graph.asks(query) in ("version", "date")
     g = results.get("grounding")
@@ -2468,7 +2700,8 @@ def _tab_short(results: dict, presented=None) -> None:
            else _headline_release(results, query) if asks_value else None)
     if rel:
         d = monitor.parse_ymd(rel.get("date"))
-        st.markdown(f"### {rel.get('product') or 'Latest'} v{rel.get('version')}")
+        st.markdown(f"### {vendor.pretty(rel['product']) if rel.get('product') else 'Latest'} "
+                    f"v{rel.get('version')}")
         st.write(f"Released {d.isoformat() if d else rel.get('date')} · source: "
                  f"{rel.get('source', 'release notes')}"
                  + (f" · [link]({rel['url']})" if rel.get("url") else ""))
@@ -2483,10 +2716,15 @@ def _tab_short(results: dict, presented=None) -> None:
     if not dec and results.get("verdictless_kind"):
         import live_sources
         k = results["verdictless_kind"]
+        cp = results.get("compat")
+        if cp:
+            names = " + ".join(vendor.pretty(n) for n in cp["products"])
+            st.markdown(f"### {line or 'See the sources below'}" if cp["both"]
+                        else f"### ⚪ No feed document covers {names} together")
+            st.caption(_compat_caption(cp))
+            return
         st.markdown(f"### {line or 'See the sources below'}")
-        st.caption(f"{live_sources.KIND_LABEL.get(k, k)} question: no patch verdict. Turn on "
-                   "**Web search for questions the feeds can't answer** in Settings to "
-                   "check a live source.")
+        st.caption(f"{live_sources.KIND_LABEL.get(k, k)} question: no patch verdict.")
         return
     # Under Patch now too: the model's first sentence there was a denial one
     # run and a hedge the next ("...do not indicate these are critical or
@@ -2499,12 +2737,24 @@ def _tab_short(results: dict, presented=None) -> None:
     if presented is not None and graph.asks(query) == "cve" and _NEWEST.search(query):
         newest = answer_agent.newest_advisory_line(presented.evidence)
         line = f"{newest} {line}".strip() if newest else line
+    if line == answer_agent.NOT_FOUND and results.get("timeouts"):
+        # The feeds that would hold it never answered: "I cannot find that
+        # information" headlined "What bugs were fixed in Chrome recently?"
+        # with release notes, CVE and shared sources all late (2026-12-06).
+        if not dec:
+            st.markdown(f"### ⏱️ {TIMED_OUT[0].upper() + TIMED_OUT[1:]}")
+            return
+        line = ""
     if line and _ASKS_WHAT.match(query):
         st.markdown(f"### {line}")
         if dec and dec.get("verdict") not in (None, "safe", "insufficient_evidence"):
             icon, label = _VERDICT_BADGE.get(dec["verdict"], ("⚪", dec["verdict"]))
             st.caption(f"Also: {icon} {label} — {dec.get('rationale') or ''}")
         st.caption("CVEs and patches: Settings › Advanced settings › Advanced checks.")
+        return
+    if not dec and results.get("timeouts"):
+        # Not "abstains": nothing was read, so nothing was judged.
+        st.markdown(f"### ⏱️ {TIMED_OUT[0].upper() + TIMED_OUT[1:]}")
         return
     if not dec:
         st.markdown("### ⚪ Not enough evidence")
@@ -2701,6 +2951,99 @@ def _is_stale_kev(r: dict) -> bool:
             _clock().date() - date.fromisoformat(str(r.get("date"))[:10])).days > _KEV_FRESH_DAYS
     except ValueError:
         return False
+
+
+_CVE_ID = re.compile(r"CVE-\d{4}-\d{4,}", re.I)
+
+
+# The advisory's own words on which versions a fix reached: "fixed in Firefox
+# 161, Firefox ESR 153.8", "Google Chrome prior to 156.0.8078.47", "Node.js
+# 26.13.0 and earlier". The product name next to a bound says the text is
+# about this product's versions; then every bound in the text must be passed,
+# so "Node.js before 18.20.1, 20.x before 20.12.1" keeps 20.5.0 affected and
+# "fixed in OpenSSL 3.0.15, 3.1.7 and 3.2.3" keeps 3.1.2 affected.
+_VNUM = r"v?\d+(?:\.\d+)*"
+_VLIST = rf"{_VNUM}(?:\s*(?:,\s*(?:and\s+|or\s+)?|and\s+|or\s+){_VNUM})*"
+_UPTO = r"\s+(?:and|or)\s+(?:earlier|older|below)\b"
+
+
+def _text_affects(text: str, product: str, version: str):
+    """Does the advisory text put `version` of `product` before its fix?
+
+    None when no bound sits next to the product's name ("Firefox ESR 153.8"
+    is not a Firefox bound) or a version does not parse. Otherwise False only
+    when the version is at or past every fix bound in the text ("fixed in",
+    "before", "prior to") and past every inclusive one ("and earlier",
+    "through", "up to")."""
+    from packaging.version import InvalidVersion, Version
+    text = text or ""
+    p = (r"(?<![\w.-])" + re.escape(product).replace(" ", r"\s+")
+         + r"(?![\w-])\s+(?:versions?\s+)?")
+    if not re.search(rf"\b(?:fixed|patched|resolved)\s+in\s+{p}{_VNUM}"
+                     rf"|{p}(?:(?:prior\s+to|before|through|up\s+to)\s+{_VNUM}|{_VNUM}(?:{_UPTO}|\s+through\s+{_VNUM}))",
+                     text, re.I):
+        return None
+
+    def nums(pat):
+        return [n for m in re.finditer(pat, text, re.I)
+                for n in re.findall(r"\d+(?:\.\d+)*", m.group(1))]
+    fixed = (nums(rf"\b(?:fixed|patched|resolved)\s+in\s+(?:[A-Za-z][\w.+-]*\s+){{0,3}}({_VLIST})")
+             + nums(rf"\b(?:prior\s+to|before)\s+(?:versions?\s+)?({_VLIST})"))
+    upto = (nums(rf"({_VNUM}){_UPTO}")
+            + nums(rf"\b(?:through|up\s+to(?:\s+and\s+including)?)\s+(?:versions?\s+)?({_VLIST})"))
+    def cut(x):  # "3.13 and earlier" is the whole 3.13 line: compare at its precision
+        return Version(".".join(version.split(".")[:len(x.split("."))]))
+    try:
+        v = Version(version)
+        return any(v < Version(f) for f in fixed) or any(cut(x) <= Version(x) for x in upto)
+    except InvalidVersion:
+        return None
+
+
+def _text_said(text: str, name: str, version: str):
+    """`_text_affects` under the product's name and the project names
+    vendor_kb.json lists for it: "In CPython 3.13 and earlier" is a Python
+    bound. Any name saying affected wins."""
+    said = [_text_affects(text, n, version) for n in
+            (name, *decide.KB.get(name.lower(), {}).get("nvd_keywords", ()))]
+    return True if True in said else False if False in said else None
+
+
+def _mark_unaffected(rows: list, names, asked, lookups: int = 5) -> None:
+    """Tag advisories that are about other versions than the one asked.
+
+    "Is react 16.0.0 safe?" said Patch now on CVE-2025-55182: CISA's KEV row
+    names React Server Components and no version, and NVD lists facebook:react
+    19.0.0, 19.1.0, 19.1.1 and 19.2.0 only (2026-12-03). "Is Firefox 161.0
+    safe?" said Patch now on five CVEs NVD had not analysed yet, each "fixed in
+    Firefox 161" by its own text (2026-12-06). A row is tagged when NVD's
+    entries, or failing those the advisory text, place no asked version among
+    the affected ones; the verdict then leaves it out (decide) and the
+    paragraph says it does not apply. NVD rows carry their own entries; others
+    are looked up when the text does not settle it, at most `lookups` of them.
+    Either one saying affected keeps the row counting. Unknown -- no entry or bound for
+    the product, no parse, a failed lookup -- keeps the row counting."""
+    import nvd
+    if not asked or not names:
+        return
+    pairs = [(n, v) for n in names for v in asked]
+    clear = lambda said: False in said and True not in said  # noqa: E731
+    for r in rows:
+        text = " ".join(str(r.get(k) or "") for k in ("title", "detail", "text"))
+        said = [_text_said(text, n, v) for n, v in pairs]
+        cpe = r.get("cpe")
+        if cpe is None and not clear(said):
+            m = _CVE_ID.search(f"{r.get('cve_id') or ''} {r.get('url') or ''}")
+            if m and lookups > 0:
+                lookups -= 1
+                cpe = nvd.lookup_cpes(m.group(0).upper())
+        if cpe:
+            # Either source saying affected keeps the row: NVD's CPE list can
+            # be partial ("Node.js before 18.20.1, 20.x before 20.12.1" filed
+            # under 18.20.0 alone), and the text can miss a branch NVD lists.
+            said += [nvd.affects(cpe, n, v) for n, v in pairs]
+        if clear(said):
+            r["unaffected"] = ", ".join(asked)
 
 
 def _show_cve(rows: list, limit: int) -> list:
@@ -3028,7 +3371,11 @@ def ask(q: str, limit: int = 5, source: str = "agent", checks: Optional[dict] = 
         # The planted posts are community rows; the fast path reads releases only.
         route = {"mode": "full", "why": "demo attack planted"}
     with st.spinner(f"{route['mode'].upper()} path — {route['why']}…"):
-        results = run_fast(q, limit=limit, source=source) if route["mode"] == "fast" else None
+        results = (_within(lambda: run_fast(q, limit=limit, source=source))
+                   if route["mode"] == "fast" else None)
+        if results is _LATE:
+            # Not escalated: the full pipeline reads the same feed first.
+            raise StepTimeout("Release Notes")
         if results is not None:
             t0 = time.time()
             presented = _present_answer(q, results, model_spec="rule-based")
@@ -3042,10 +3389,22 @@ def ask(q: str, limit: int = 5, source: str = "agent", checks: Optional[dict] = 
                                reddit_id=reddit_id)
         if route["mode"] == "fast":
             route = {"mode": "full", "why": "fast path could not answer — escalated"}
+        if results.get("compat"):
+            route = {"mode": "full", "why": "compatibility — two products"}
         results["route"] = route
         t0 = time.time()
-        presented = (_no_product_answer(results)
-                     or _present_answer(results["original_query"], results))
+        # Two steps' worth: the draft, and the one retry the evaluator can
+        # ask for. One step's would cut off every answer the retry fixes.
+        presented = _no_product_answer(results) or _within(
+            lambda: _present_answer(results["original_query"], results),
+            seconds=2 * STEP_TIMEOUT)
+        if presented is _LATE:
+            # The verdict was decided without the model; only its prose is
+            # late. The rule-composed paragraph reads the same evidence.
+            results.setdefault("timeouts", []).append("Answer Presenter")
+            presented = _present_answer(results["original_query"], results,
+                                        model_spec="rule-based")
+            presented.note = f"the answer model {TIMED_OUT} ({2 * STEP_TIMEOUT:g}s)"
         results.setdefault("timing", {})["answer"] = round(time.time() - t0, 2)
         return results, presented
 
@@ -3187,7 +3546,8 @@ def _question_tags(q: str, results: dict) -> List[str]:
     grounding is a comparison too: "Is zoom better or teams?" has no "than"."""
     vendors = getattr(results.get("grounding"), "vendor_names", None) or []
     compare = graph._COMPARE_RE.search(q) or len(vendors) > 1
-    tags = ["Comparison question"] if compare else []
+    tags = (["Compatibility question"] if results.get("compat")
+            else ["Comparison question"] if compare else [])
     tags += [_KIND_TAG[k] for k in [graph.asks(q)] if k in _KIND_TAG]
     mode = (results.get("route") or {}).get("mode")
     return tags + ([{"fast": "Fast path", "full": "Full pipeline"}[mode]] if mode else [])
@@ -3214,6 +3574,156 @@ def _submit(q: str, row: Optional[dict] = None) -> None:
     st.session_state["auto_ask"] = True
 
 
+# The home page's starters, and the sidebar's. Each one is answered end to
+# end by the feeds alone (web search off); the last shows the web-search offer.
+# Each one asked live and judged before it went in (2026-12-06). Dropped:
+# "Latest Node.js version?" (headlines a v27 alpha as latest), "Any security
+# vulnerabilities in Python?" (timed out cold; garbled flaw when it answered),
+# "Does Docker work on macOS?" (no document names both), "What bugs were fixed
+# in Chrome recently?" (three feeds late on a cold ask, nothing to answer from).
+EXAMPLES = [
+    "Is it safe to update Firefox?",
+    "Latest Firefox version?",
+    "Latest Chrome version?",
+    "Any security vulnerabilities in Node.js?",
+    "Latest Django release notes",
+    "Is it safe to update Synology NAS?",
+]
+
+
+def _search_web(q: str) -> None:
+    """The in-answer button: ask `q` again with web search on, for this
+    question only. The Settings checkbox still turns it on for every question."""
+    st.session_state["web_for"] = q
+    st.session_state["auto_ask"] = True
+
+
+def _offer_web(q: str, key: str) -> None:
+    st.button("No feed covers this. Search the web?", key=key,
+              on_click=_search_web, args=(q,))
+
+
+def _web_offer(results: dict) -> bool:
+    """Whether the answer should offer a web search: the feeds had nothing to
+    say (no verdict, or not enough evidence for one), web search was off, and
+    a search backend is installed. Not for "Which product?": there is nothing
+    to search for yet."""
+    if results.get("web_enabled") is not False:
+        return False
+    dec = results.get("decision")
+    if not getattr(results.get("grounding"), "vendors", None) and not results.get("verdictless_kind"):
+        return False
+    if dec and dec.get("verdict") != "insufficient_evidence":
+        return False
+    import websearch
+    return websearch.available()
+
+
+def _plural(n: int, word: str, plural: str = "") -> str:
+    return f"{n} {word if n == 1 else plural or word + 's'}"
+
+
+def _basis_line(used: dict, posts: list) -> str:
+    """"Based on 10 advisories from 2 sources (CISA KEV, NVD), 3 releases and
+    4 community reports." -- how much evidence the verdict stands on, counted
+    from the rows the verdict and the answer use, the same rows as the tiles."""
+    adv = used.get("security") or []
+    feeds = list(dict.fromkeys("CISA KEV" if r.get("CISA KEV") else "NVD" for r in adv))
+    parts = []
+    if adv:
+        parts.append(f"{_plural(len(adv), 'advisory', 'advisories')} from "
+                     f"{_plural(len(feeds), 'source')} ({', '.join(feeds)})")
+    if used.get("patches"):
+        parts.append(_plural(len(used["patches"]), "release"))
+    if used.get("pages"):
+        parts.append(_plural(len(used["pages"]), "vendor page"))
+    if posts:
+        parts.append(_plural(len(posts), "community report"))
+    if not parts:
+        return "No advisory, release or community report is cited for this verdict."
+    return "Based on " + (", ".join(parts[:-1]) + " and " + parts[-1]
+                          if len(parts) > 1 else parts[0]) + "."
+
+
+def _version_conflicts(results: dict, rel: Optional[dict], query: str,
+                       security_rows=(), today=None) -> List[str]:
+    """Why the evidence names a newer version than the "latest release"
+    headline, one sentence per conflict; [] when they agree.
+
+    The headline and the rows under it are read by different rules -- the
+    vendor's stable channel against a feed that tags beta builds the same way,
+    shipped rows against scheduled ones -- so they can disagree on screen with
+    nothing saying which to trust. A question naming a version is answered
+    with that version, so newer ones are expected there.
+    """
+    if not rel or extract_versions(query or "", multipart_only=True):
+        return []
+    today = today or datetime.now().date()
+    head = monitor.version_key(rel.get("version"))
+    product = str(rel.get("product") or "").strip().lower()
+    shown = f"v{rel.get('version')} headline"
+    out = []
+    newer = [r for r in results.get("releases") or []
+             if str(r.get("product") or "").strip().lower() == product
+             and not r.get("is_cve") and vendor.is_release_record(r)
+             and monitor.version_key(r.get("version")) > head]
+    if newer:
+        top = max(newer, key=lambda r: monitor.version_key(r.get("version")))
+        d = monitor.parse_ymd(top.get("date"))
+        why = (f"it is dated {d.isoformat()}, so it has not shipped yet" if d and d > today
+               else "the feed lists beta and dev builds beside stable ones, and the "
+                    "headline is the vendor's stable channel" if rel.get("channel") == "stable"
+               else "the sources disagree, so check the vendor's page before relying on either")
+        out.append(f"The evidence also lists {rel.get('product')} v{top.get('version')}, "
+                   f"newer than the {shown}: {why}.")
+    # Same major only: an advisory can name another product's fixed version.
+    # ponytail: Edge and Chromium share a major, so this can still misfire
+    # there; carry the advisory's product into details() if it does.
+    fixed = [v for r in security_rows
+             for v in extract_versions(str(r.get("Fixed in") or ""), multipart_only=True)
+             if monitor.version_key(v) > head and monitor.version_key(v)[:1] == head[:1]]
+    if fixed:
+        v = max(fixed, key=monitor.version_key)
+        out.append(f"An advisory names v{v} as the fixed version, newer than the {shown}: "
+                   "the release feed may be behind, so check the vendor's page.")
+    return out
+
+
+def _agent_catches(results: dict, presented) -> List[str]:
+    """What the full loop rejected and what its retries changed, one line each
+    -- the work a single retrieve-then-answer pass does not do. [] when every
+    document and the first draft passed."""
+    out = []
+    n = results.get("mislabelled_dropped") or 0
+    if n:
+        out.append(f"**Evaluator rejected** {_plural(n, 'feed row')} tagged with this "
+                   "product but about other software.")
+    n = results.get("cve_dropped") or 0
+    if n:
+        out.append(f"**Evaluator rejected** {_plural(n, 'post')} from the security feed "
+                   "that reported no security issue.")
+    n = len(results.get("screened") or [])
+    if n:
+        out.append(f"**Guardrail dropped** {_plural(n, 'document')} carrying injected instructions.")
+    rej = list(getattr(presented, "rejections", None) or [])
+    if rej:
+        out.append("**Evaluator rejected the first draft:** " + "; ".join(rej[:3])
+                   + (f" (+{len(rej) - 3} more)" if len(rej) > 3 else ""))
+        out.append("**Retry fixed it:** the second draft passed every check and is the answer shown."
+                   if presented.mode == "llm" else
+                   "**Retry did not fix it:** the second draft failed too, so the answer shown "
+                   "is composed by rule from the same sources.")
+    retry = results.get("retry")
+    if retry:
+        out.append(f"**Retry on new terms** (“{_md_escape(retry['query'])}”): "
+                   + ("found the evidence the first search missed." if retry["adopted"]
+                      else "still no evidence, so the first result stands."))
+    rounds = ((results.get("decision") or {}).get("path") or []).count("rewrite")
+    if rounds > 1:
+        out.append(f"**Fetch came back degraded:** rewrite re-entered {rounds - 1} time(s).")
+    return out
+
+
 def render_ask_view(result_limit: int, source: str, checks: Optional[dict] = None,
                     details=None) -> None:
     st.markdown("### Software Update Decision Intelligence")
@@ -3234,7 +3744,14 @@ def render_ask_view(result_limit: int, source: str, checks: Optional[dict] = Non
     if not q or not asked:
         with strip:
             _render_mermaid(_pipeline_mermaid(), height=150)
+        st.caption("Try one:")
+        for col, pair in zip(st.columns(2) * 3, enumerate(EXAMPLES)):
+            col.button(pair[1], key=f"home_ex_{pair[0]}", use_container_width=True,
+                       on_click=_submit, args=(pair[1],))
         return
+    # The in-answer "Search the web?" button turns it on for that question.
+    if st.session_state.get("web_for") == q:
+        checks = {**(checks or {}), "web_search": True}
     # A picked thread applies only while the box still holds its title.
     rid = (st.session_state.get("reddit_id")
            if st.session_state.get("reddit_title") == q else None)
@@ -3252,9 +3769,21 @@ def render_ask_view(result_limit: int, source: str, checks: Optional[dict] = Non
             st.caption(f"**Q:** {_md_escape(q)}")
             st.markdown(f"### {heading}")
             st.markdown(note)
+            if heading.endswith("live source"):
+                _offer_web(q, "web_gate")
         return
-    results, presented = ask(q, limit=result_limit, source=source, checks=checks,
-                             reddit_id=rid)
+    try:
+        results, presented = ask(q, limit=result_limit, source=source, checks=checks,
+                                 reddit_id=rid)
+    except StepTimeout as late:
+        with strip:
+            _render_mermaid(_pipeline_mermaid(), height=150)
+        with st.container(border=True):
+            st.caption(f"**Q:** {_md_escape(q)}")
+            st.markdown(f"### ⏱️ {TIMED_OUT[0].upper() + TIMED_OUT[1:]}")
+            st.markdown(f"The {late} step ran past {STEP_TIMEOUT:g} seconds, so I stopped "
+                        "rather than keep you waiting. Ask again in a moment.")
+        return
     with strip:
         _render_mermaid(_pipeline_mermaid(results), height=150)
     st.markdown(" ".join(f":blue-badge[{t}]" for t in _question_tags(q, results)))
@@ -3277,6 +3806,16 @@ def render_ask_view(result_limit: int, source: str, checks: Optional[dict] = Non
             if tc:
                 st.info(f"**Top-voted comment ({tc.get('score', 0)} points, "
                         f"u/{tc.get('author','')}):** {tc.get('body','')[:600]}")
+        if results.get("timeouts"):
+            st.warning(f"⏱️ {TIMED_OUT[0].upper() + TIMED_OUT[1:]} from: "
+                       f"{', '.join(results['timeouts'])} (over {STEP_TIMEOUT:g}s). "
+                       "The answer uses what did come back; a feed that timed out "
+                       "counts as unread, not as empty.")
+        posts = answer_agent.by_source(presented.evidence).get("Community", [])
+        if results.get("decision"):
+            st.caption(_basis_line(used, posts))
+        if _web_offer(results):
+            _offer_web(q, "web_answer")
         if _show_feed_tiles(results):
             rel = _headline_release(results, q)
             latest, advisories, community = st.columns(3)
@@ -3286,7 +3825,6 @@ def render_ask_view(result_limit: int, source: str, checks: Optional[dict] = Non
             advisories.metric("Advisories", len(used["security"]))
             # The rows the answer was given, as its Community tab lists them:
             # every retrieved post said 5 beside a tab of 4 (2026-11-17).
-            posts = answer_agent.by_source(presented.evidence).get("Community", [])
             community.metric("Community reports", len(posts))
             # Each number opens onto the documents behind it, linked, so a
             # reader can check the live source rather than trust the count.
@@ -3307,6 +3845,14 @@ def render_ask_view(result_limit: int, source: str, checks: Optional[dict] = Non
                     for e in posts:
                         row = by_title.get(_clean_title(e.title), {})
                         _link_line(e.title, e.url or _doc_url(row), e.label)
+            for flag in _version_conflicts(results, rel, q, tables["security"]):
+                st.warning(f"⚠️ {flag}")
+        if (results.get("route") or {}).get("mode") == "full":
+            caught = _agent_catches(results, presented)
+            st.markdown("**What the agents caught**")
+            st.markdown("\n".join(f"- {c}" for c in caught) if caught else
+                        "- Nothing to reject: every retrieved document and the first "
+                        "draft passed the evaluator's checks.")
         # The exact rows the answer stands on, named beside it.
         chips = [str(r.get("CVE") or r.get("Release") or r.get("Page"))[:40]
                  for rows in used.values() for r in rows]
@@ -3675,16 +4221,7 @@ with st.sidebar:
             st.caption("Feed unreachable — type a question instead.")
     st.divider()
     st.markdown("#### Example queries")
-    examples = [
-        "Any critical Linux updates today?",
-        "Security patches released in the past 7 days",
-        "Critical software updates published today",
-        "What bugs were fixed in Chrome recently?",
-        "Any security vulnerabilities in Python?",
-        "Latest Django release notes",
-        "MacOS updates with negative community reaction",
-        "Did the latest Fedora 44 update delete your kernel and grub?",
-    ]
+    examples = EXAMPLES
     for ex in examples:
         if st.button(ex, use_container_width=True):
             _submit(ex)
