@@ -77,6 +77,36 @@ def _denied_failure(text: str, question: str, haystack: str) -> List[str]:
     return out
 
 
+# "The Tuesday patch did not break anything. [Community - The Register]"
+# (demo sweep 8): the question's failure word denied, nothing reported after,
+# and the one cited item, a news title, said no such thing.
+# "Extensions were not directly broken" (live, 2026-12-06): a passive denial,
+# an adverb, and the question's "break" as "broken".
+_DENIED_ANY = re.compile(r"\b(?:did|does|do|has|have|had|is|was|were|are)\s*(?:not|n't)\s+"
+                         r"(?:\w+ly\s+)?(\w+)", re.I)
+_IRREGULAR = {"broke": "break", "broken": "break", "froze": "freez", "frozen": "freez"}
+_FAMILY = {"break": "(?:break|broke)", "freez": "(?:freez|froze)"}
+
+
+def _unsourced_all_clear(text: str, question: str, haystack: str) -> List[str]:
+    """Failure words from the question the answer denies outright, where no source denies them."""
+    out = []
+    if question.strip():
+        haystack = re.sub(re.escape(question.strip()), " ", haystack, flags=re.I)
+    for m in _DENIED_ANY.finditer(text):
+        w = m.group(1)
+        stem = _IRREGULAR.get(w.lower(), w.lower()[:5])   # break / breaks / broken
+        forms = _FAMILY.get(stem, re.escape(stem))
+        if not (_FAILURE.fullmatch(w) and re.search(rf"\b{forms}", question, re.I)):
+            continue
+        if _FAILURE.search(text[m.end():]):
+            continue   # a failure follows: a partial denial, or denied_failure's case
+        if not re.search(rf"(?:\bnot|n't|\bno|\bnever|\bwithout|\bnothing)\W+(?:\w+\W+){{0,3}}{forms}",
+                         haystack, re.I):
+            out.append(w)
+    return out
+
+
 # "Firefox is crashing due to several security vulnerabilities fixed in version
 # 161" (demo sweep 7): a failure blamed on the advisories, and no source that
 # reports the failure names a vulnerability.
@@ -697,6 +727,11 @@ def check(answer: str, evidence: Sequence, question: str = "", lead: str = "",
             "denied_failure", f"the answer says it did not \u201c{word}\u201d, a word from the "
                               f"question that no source uses, then reports the failure the "
                               f"question asked about — answer yes and say what broke"))
+    for word in _unsourced_all_clear(text, question, haystack):
+        bad.append(Violation(
+            "unsourced_all_clear", f"the answer denies “{word}”, but no source says "
+                                   f"that — report what the sources say, or that they "
+                                   f"report no such problem"))
     for feature in _unbacked_support(text, haystack):
         bad.append(Violation(
             "unbacked_support", f"the answer says whether “{feature[:60]}” is "
