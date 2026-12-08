@@ -411,6 +411,43 @@ def run_single_agent(query: str, top_k: int = 4) -> dict:
 
 # ── AGENT 3: RELEASE NOTES AGENT ─────────────────────────
 
+_RELEASE_TAG = re.compile(r"/releases/tag/([^\s/?#]+)")
+_DOTTED = re.compile(r"\d+(?:\.\d+)+")
+_PRE = re.compile(r"[-.+_]?(?:alpha|beta|rc|pre|preview|dev|nightly|canary)", re.I)
+
+
+def _tag_disagrees(text: str, version: str) -> bool:
+    """Does the GitHub release tag in a row's link state another version than `version`?
+
+    The feed reads its version off the tag and misreads monorepo tags: npm/cli's
+    libnpmpack-v8.0.6 and config-v10.14.0 arrived as npm 0.6.0 and npm 14.0.0
+    (2026-12-03 sweep), AutoGPT's autogpt-platform-beta-v0.12.2 as 12.2.0.
+    Trailing zeros are ignored, so tag v26.0.0 agrees with 26.0. A pre-release
+    tag states a pre-release: Node.js's v27.0.0-alpha.0 tags arrived as
+    "27.0.0", channel "major", and were called the latest Node.js release
+    (2026-12-03 sweep). It agrees only with a version that says so itself.
+    ponytail: dotted versions only; an underscore tag (curl-8_5_0) is not checked.
+    """
+    import urllib.parse
+    m = _RELEASE_TAG.search(text or "")
+    name = urllib.parse.unquote(m.group(1)) if m else ""
+    # The first number is the tag's version; what follows it may mark a
+    # pre-release (v27.0.0-alpha.0...).
+    tag = _DOTTED.search(name)
+    num = _DOTTED.search(version or "")
+    if not tag or not num:
+        return False
+    if _PRE.match(name[tag.end():]) and not _PRE.search(version):
+        return True
+
+    def key(s):
+        t = [int(x) for x in s.split(".")]
+        while len(t) > 1 and t[-1] == 0:
+            t.pop()
+        return t
+    return key(tag.group()) != key(num.group())
+
+
 def _one_row_per_release(rows: list) -> list:
     """Release rows with the feed's per-commit rows collapsed.
 
@@ -427,9 +464,24 @@ def _one_row_per_release(rows: list) -> list:
     passes advisories through untouched, so it can run on the merged pool: the
     terminal's release rows reach it without having been through here, and
     cited "linux v7.44.0" (7.4-rc4) for a Fedora question (sweep, 2026-11-25).
+
+    A row whose GitHub release tag states another version than the one it is
+    labelled with is dropped outright, even if that empties the list: a wrong
+    version is worse than none (see `_tag_disagrees`).
     """
     url = lambda v: v.get("versionUrl") or v.get("url") or ""  # noqa: E731
     rel = [v for v in rows if vendor.is_release_record(v)]
+    # The tag is read off the row's own link only: notes that link another
+    # version's tag ("changes since .../tag/v26.13.0") say nothing about this
+    # row. The feed leaves versionUrl empty and puts the link in the notes, so
+    # notes that are nothing but a link stand in for it.
+    notes = lambda v: str(v.get("versionReleaseNotes") or v.get("notes_full")  # noqa: E731
+                          or v.get("notes") or "").strip()
+    link = lambda v: url(v) or (notes(v) if re.fullmatch(r"https?://\S+", notes(v)) else "")  # noqa: E731
+    bad = {id(v) for v in rel if _tag_disagrees(
+        link(v), str(v.get("versionNumber") or v.get("version") or ""))}
+    rows = [v for v in rows if id(v) not in bad]
+    rel = [v for v in rel if id(v) not in bad]
     tags = [v for v in rel if "/commit/" not in url(v)]
     is_rel, keep = {id(v) for v in rel}, {id(v) for v in (tags or rel)}
     seen, out = set(), []
@@ -1157,6 +1209,10 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     if live_kind == "package_safety" and g.vendors:
         g = dataclasses.replace(g, vendors=[])
         results["grounding"] = g
+    # A catalog library asked about at a version asks OSV as well, and keeps
+    # its feeds and product scope (live_sources.catalog_package).
+    osv_too = (live_kind is None and web_fallback
+               and live_sources.catalog_package(query, g.vendor_names))
     results["live"] = None
     # A "did you mean" for a question that named no known product; shown to
     # the reader, never substituted into retrieval.
@@ -1602,15 +1658,19 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     # Package safety is the one live type allowed near the verdict, and only
     # through OSV advisories that have a fixed release and a CVE id
     # (live_sources.package_safety); it has to land before the gate runs.
-    if live_kind == "package_safety":
+    if live_kind == "package_safety" or osv_too:
         t0 = time.time()
         pkg = live_sources.package_safety(query)
         results["decision_advisories"] = (results.get("decision_advisories") or []) + pkg["verdict_docs"]
         results["web"] = (results.get("web") or []) + pkg["answer_docs"]
-        # No OSV verdict row: the feed pool is unscoped for a package the
-        # catalog doesn't know, so any verdict it reaches is noise -- and a
-        # "safe" from it would be a false green.
-        results["live"] = pkg["meta"] | {"answer_only": not pkg["verdict_docs"]}
+        if live_kind == "package_safety":
+            # No OSV verdict row: the feed pool is unscoped for a package the
+            # catalog doesn't know, so any verdict it reaches is noise -- and a
+            # "safe" from it would be a false green.
+            results["live"] = pkg["meta"] | {"answer_only": not pkg["verdict_docs"]}
+        elif pkg["meta"].get("resolved"):
+            # Beside the feeds, which stay scoped and keep their verdict.
+            results["live"] = pkg["meta"] | {"answer_only": False}
         results["timing"]["live"] = round(time.time() - t0, 2)
 
     # Step 6 — Decision Gate
@@ -1792,7 +1852,9 @@ def _compat_scope(results: dict, names: list) -> dict:
     for pool in ("community", "releases", "cve"):
         results[pool] = [d for d in results.get(pool) or [] if both(d)]
     return {"products": list(names), "latest": latest,
-            "both": sum(len(results[k]) for k in ("community", "releases", "cve"))}
+            "both": sum(len(results[k]) for k in ("community", "releases", "cve")),
+            # Release notes and advisories only: what a headline may stand on.
+            "verified": len(results["releases"]) + len(results["cve"])}
 
 
 def _step_ms(state) -> Dict[str, int]:
@@ -2656,6 +2718,50 @@ def _needs_live_note(query: str, live: bool) -> Optional[str]:
             "can't answer, so I haven't searched.")
 
 
+def _names_all(text: str, names: list) -> bool:
+    """Whether `text` names every product in `names` (catalog names or their
+    display spelling, whole words, any case)."""
+    def named(n: str) -> bool:
+        return any(re.search(rf"(?<![\w-]){re.escape(a)}(?![\w-])", text or "", re.I)
+                   for a in {n, vendor.pretty(n)})
+    return all(named(n) for n in names)
+
+
+def _compat_headline(line: str, cp: dict, presented=None) -> str:
+    """The headline a compatibility answer may show, or "".
+
+    Only a sentence that names both products, is not a quoted forum post, and
+    cites a release note or advisory (and no community post) in the presented
+    answer. "Does Docker work on macOS?" led live with a Reddit comment about
+    someone's "unsloth" container (2026-12-06): one community post named both,
+    the model quoted it, and it read as the answer. Counting release notes in
+    the pool was not enough -- the quote could still lead beside one -- so the
+    line is traced back to the sentence it came from and that sentence's
+    citations. A line that cannot be traced is not shown."""
+    if (not line or not cp.get("verified") or presented is None
+            or _forum_quote(line) or not _names_all(line, cp["products"])):
+        return ""
+    kinds = {e.label: e.kind for e in presented.evidence or ()}
+    want = " ".join(line.split()).rstrip(".!? ")
+    for s in _sentences(" ".join(_strip_template_header(presented.text or "").split())):
+        if " ".join(_CITE.sub("", s).split()).rstrip(".!? ") != want:
+            continue
+        cited = {kinds.get(lab) for lab in re.findall(r"\[([^\]]*)\]", s)}
+        if cited & {"release", "advisory", "cve"} and not cited & {"community", "answer"}:
+            return line
+    return ""
+
+
+def _compat_fallback(cp: dict) -> str:
+    """The heading when no sentence may lead: true to what the pool holds."""
+    names = " + ".join(vendor.pretty(n) for n in cp["products"])
+    if cp.get("verified"):
+        return f"⚪ {names}: read the release notes and advisories below"
+    if cp.get("both"):
+        return f"⚪ No release note or advisory covers {names} together"
+    return f"⚪ No feed document covers {names} together"
+
+
 def _compat_caption(cp: dict) -> str:
     """"Compatibility question (Docker + macOS): 3 feed document(s) name both.
     No patch verdict. Latest: Docker v29.1.0, macOS v26.1." """
@@ -2718,9 +2824,11 @@ def _tab_short(results: dict, presented=None) -> None:
         k = results["verdictless_kind"]
         cp = results.get("compat")
         if cp:
-            names = " + ".join(vendor.pretty(n) for n in cp["products"])
-            st.markdown(f"### {line or 'See the sources below'}" if cp["both"]
-                        else f"### ⚪ No feed document covers {names} together")
+            head = _compat_headline(line, cp, presented)
+            st.markdown(f"### {head or _compat_fallback(cp)}")
+            if not head and cp["both"] > cp.get("verified", 0):
+                st.caption("Community reports that mention both are listed in the sources; "
+                           "they are not checked, so they are not the answer.")
             st.caption(_compat_caption(cp))
             return
         st.markdown(f"### {line or 'See the sources below'}")

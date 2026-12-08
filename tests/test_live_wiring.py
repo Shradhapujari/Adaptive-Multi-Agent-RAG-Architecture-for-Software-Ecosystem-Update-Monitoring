@@ -426,3 +426,61 @@ def test_thread_must_name_the_product_the_question_names(empty_lake, monkeypatch
     monkeypatch.setattr(yesno, "find_thread", lambda q, **k: seen.update(k))
     app_1.run_pipeline(q, show_steps=False, web_fallback=False)
     assert named <= set(seen["must_name"]) and not (not_named & set(seen["must_name"]))
+
+
+# A catalog library asked about at a version also asks OSV, beside its feeds.
+# lodash's last release is from 2021 and its CVEs are older than the CVE
+# window, so "Is lodash 4.17.20 safe?" read "I cannot find that information"
+# while OSV lists four fixed advisories (2026-12-03).
+LODASH_TEXT = ("lodash 4.17.20: GHSA-35jh-r3h4-6jhm (CVE-2021-23337) Command Injection "
+               "in lodash. Fixed in 4.17.21.")
+LODASH_DOC = {"title": "GHSA-35jh-r3h4-6jhm", "text": LODASH_TEXT, "body": LODASH_TEXT,
+              "notes": LODASH_TEXT, "url": "https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm",
+              "product": "lodash", "version": "4.17.20", "source": "cve", "is_cve": True,
+              "date": "2021-02-15", "tier": "OSV"}
+
+
+@pytest.mark.parametrize("q, vendors, want", [
+    ("Is lodash 4.17.20 safe?", ["lodash"], True),
+    ("Is the lodash package 4.17.20 safe?", ["lodash"], True),
+    ("Is lodash safe?", ["lodash"], False),                       # no version to check
+    ("What changed in lodash 4.17.21?", ["lodash"], False),       # not a safety question
+    ("Is lodash 4.17.20 safe?", [], False),                       # kind() routes those
+    ("Is it safe to update Firefox right now?", ["firefox"], False),
+])
+def test_catalog_package(q, vendors, want):
+    assert live_sources.catalog_package(q, vendors) is want
+
+
+def test_a_catalog_library_at_a_version_also_asks_osv(empty_lake, monkeypatch):
+    import multiagent_rag_v3 as marag          # an empty catalogue, not a dead one
+    monkeypatch.setattr(marag, "_kev_catalog", lambda bucket: [])
+    asked = []
+    monkeypatch.setattr(live_sources, "package_safety", lambda q: asked.append(q) or {
+        "verdict_docs": [dict(LODASH_DOC)], "answer_docs": [dict(ANSWER_DOC)],
+        "meta": {"kind": "package_safety", "source": "OSV via npm, lodash 4.17.20", "n": 1,
+                 "error": None, "resolved": True}})
+    r = app_1.run_pipeline("Is lodash 4.17.20 safe?", show_steps=False, web_fallback=True)
+    assert asked == ["Is lodash 4.17.20 safe?"]
+    # The feeds keep their product scope; OSV's advisory reaches the verdict.
+    assert [v.name for v in r["grounding"].vendors] == ["lodash"]
+    assert r["live"]["kind"] == "package_safety" and not r["live"]["answer_only"]
+    assert r["decision"]["verdict"] == "patch_urgently"
+
+
+def test_a_version_no_registry_released_leaves_the_feed_answer_alone(empty_lake, monkeypatch):
+    import multiagent_rag_v3 as marag
+    monkeypatch.setattr(marag, "_kev_catalog", lambda bucket: [])
+    monkeypatch.setattr(live_sources, "package_safety", lambda q: {
+        "verdict_docs": [], "answer_docs": [],
+        "meta": {"kind": "package_safety", "source": "OSV", "n": 0,
+                 "error": "firefox 128.0 not found on PyPI or npm", "resolved": False}})
+    r = app_1.run_pipeline("Is Firefox 128.0 safe?", show_steps=False, web_fallback=True)
+    assert r["live"] is None
+    assert [v.name for v in r["grounding"].vendors] == ["firefox"]
+
+
+def test_web_off_asks_no_osv_for_a_catalog_library(empty_lake, monkeypatch):
+    monkeypatch.setattr(live_sources, "package_safety", lambda *a: pytest.fail("live read with web off"))
+    r = app_1.run_pipeline("Is lodash 4.17.20 safe?", show_steps=False, web_fallback=False)
+    assert r["live"] is None

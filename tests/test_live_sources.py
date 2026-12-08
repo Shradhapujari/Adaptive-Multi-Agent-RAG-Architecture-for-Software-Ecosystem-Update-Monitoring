@@ -352,11 +352,13 @@ def test_question_version_is_checked_not_latest(stub):
     assert stub.posts[-1] == {"version": "2.31.0", "package": {"name": "requests", "ecosystem": "PyPI"}}
 
 
-def test_no_ecosystem_prefers_pypi(stub):
+def test_no_ecosystem_checks_every_registry_with_the_name(stub):
+    # Was "prefers PyPI": that checked PyPI's placeholder for npm names
+    # (tests/test_osv_ecosystem.py).
     stub.table["registry.npmjs.org/requests/latest"] = ({"version": "0.3.0"}, None)
     r = L.package_safety("Is the requests package safe?")
-    assert r["meta"]["source"].startswith("OSV via PyPI")
-    assert stub.posts[-1]["package"]["ecosystem"] == "PyPI"
+    assert r["meta"]["source"] == "OSV via PyPI, requests 2.34.2; npm, requests 0.3.0"
+    assert [p["package"]["ecosystem"] for p in stub.posts[-2:]] == ["PyPI", "npm"]
 
 
 def test_npm_when_only_npm_knows_it(stub):

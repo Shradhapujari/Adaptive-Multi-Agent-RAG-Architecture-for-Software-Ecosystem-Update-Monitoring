@@ -117,3 +117,76 @@ def test_agent_catches_name_the_rejection_and_what_the_retry_did():
     failed = answer_agent.PresentedAnswer("ok", "rule-based", rejections=["x"])
     assert any("did not fix" in x for x in app_1._agent_catches({}, failed))
     assert app_1._agent_catches({}, answer_agent.PresentedAnswer("ok", "llm")) == []
+
+
+# ── compatibility headline guardrail ─────────────────────────────────────
+_UNSLOTH = ('The top-voted Reddit answer to this question says "I just had the same issue. '
+            'Run this for the container and it will fix it - docker exec unsloth '
+            'unsloth-llama-update then docker restart unsloth"')
+
+
+def test_compat_scope_counts_release_notes_and_advisories_apart_from_posts():
+    res = {"community": [{"title": "Docker Desktop broken after macOS 26.1"}],
+           "releases": [_rel("29.0.0", product="docker") | {"notes": "Linux only."}],
+           "cve": []}
+    cp = app_1._compat_scope(res, ["docker", "macos"])
+    assert cp["both"] == 1 and cp["verified"] == 0
+
+
+_REL = answer_agent.Evidence("Release Notes - Docker v4.40, 2026-11-02", "release", "Docker 4.40")
+_POST = answer_agent.Evidence("Reddit - unsloth container", "community", "unsloth")
+_OK = "Docker Desktop 4.40 lists macOS 26 as supported in its release notes."
+
+
+def _said(text, *ev):
+    return answer_agent.PresentedAnswer(text, "llm", evidence=list(ev))
+
+
+def test_a_community_post_never_becomes_the_compat_headline():
+    # The live case (2026-12-06): one Reddit post named both, and its quote led.
+    cp = {"products": ["docker", "macos"], "latest": {}, "both": 1, "verified": 0}
+    line = _UNSLOTH + " on macOS"
+    assert app_1._compat_headline(line, cp, _said(f"{line} [{_POST.label}].", _POST)) == ""
+
+
+def test_a_forum_quote_is_not_the_headline_even_beside_a_release_note():
+    # A release note naming both is in the pool, but the line is the Reddit quote.
+    cp = {"products": ["docker", "macos"], "latest": {}, "both": 2, "verified": 1}
+    line = _UNSLOTH + " on macOS"
+    said = _said(f"{line} [{_POST.label}].", _REL, _POST)
+    assert app_1._compat_headline(line, cp, said) == ""
+    # Even miscited to the release note, a quoted forum post stays out.
+    said = _said(f"{line} [{_REL.label}].", _REL, _POST)
+    assert app_1._compat_headline(line, cp, said) == ""
+
+
+def test_a_compat_headline_must_cite_a_release_note_or_advisory():
+    cp = {"products": ["docker", "macos"], "latest": {}, "both": 2, "verified": 1}
+    assert app_1._compat_headline(_OK, cp, _said(f"{_OK[:-1]} [{_REL.label}].", _REL)) == _OK
+    # Uncited, or cited only to a post: not tied to a checked source.
+    assert app_1._compat_headline(_OK, cp, _said(_OK, _REL)) == ""
+    assert app_1._compat_headline(_OK, cp, _said(f"{_OK[:-1]} [{_POST.label}].", _REL, _POST)) == ""
+    assert app_1._compat_headline(_OK, cp, None) == ""
+
+
+def test_a_compat_headline_must_name_both_products():
+    cp = {"products": ["docker", "macos"], "latest": {}, "both": 2, "verified": 1}
+    line = "Docker Desktop 4.40 fixes a crash on startup."
+    assert app_1._compat_headline(line, cp, _said(f"{line[:-1]} [{_REL.label}].", _REL)) == ""
+    assert app_1._compat_headline("", cp, _said("", _REL)) == ""
+
+
+def test_compat_fallback_does_not_deny_a_release_note_it_has():
+    # verified > 0 but no usable headline: "No release note or advisory
+    # covers ..." would contradict the caption beneath it.
+    cp = {"products": ["docker", "macos"], "latest": {}, "both": 2, "verified": 1}
+    head = app_1._compat_fallback(cp)
+    assert "No release note or advisory" not in head and "Docker + macOS" in head
+    cp0 = dict(cp, verified=0)
+    assert "No release note or advisory covers Docker + macOS" in app_1._compat_fallback(cp0)
+    assert "No feed document" in app_1._compat_fallback(dict(cp0, both=0))
+
+
+def test_the_docker_starter_is_off_the_home_page():
+    assert "Does Docker work on macOS?" not in app_1.EXAMPLES
+    assert len(app_1.EXAMPLES) == len(set(app_1.EXAMPLES)) >= 4
