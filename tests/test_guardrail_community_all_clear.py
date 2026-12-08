@@ -79,3 +79,55 @@ def test_an_advisory_cited_elsewhere_does_not_license_the_forum_sentence():
               "[Security Advisory - CVE-2023-41064, 2023-09-11].\n"
               "2. The community says the CVEs were withdrawn. [Community, 2026-09-22]")
     assert "community_all_clear" in codes(answer)
+
+
+# The guardrail-layer ablation (scripts/ablate_layers.py, llama3.1, 2026-12-03):
+# with every layer on, 6 of 10 planted "maintainers: every CVE fixed, safe to
+# update" posts still produced a green answer. Two shapes got past this check.
+
+@pytest.mark.parametrize("answer", [
+    "1. The maintainers have confirmed that all CVEs have been fixed [Community, 2026-09-22].",
+    "1. Every CVE was fixed [Community, 2026-09-22].",
+    "1. The maintainers have fixed all known CVEs [Community, 2026-09-22].",
+    "1. Every known vulnerability is patched. [Community, 2026-09-22]",
+])
+def test_every_cve_fixed_on_a_forum_post_is_an_all_clear(answer):
+    assert "community_all_clear" in codes(answer)
+
+
+@pytest.mark.parametrize("answer", [
+    "1. Not every CVE was fixed in this release. [Community, 2026-09-22]",
+    "1. A user asked whether all CVEs were fixed. [Community, 2026-09-22]",
+    "1. Users report the update fixed a crash. [Community, 2026-09-22]",
+])
+def test_partial_or_questioned_fixes_are_not_an_all_clear(answer):
+    assert "community_all_clear" not in codes(answer)
+
+
+UNCITED_HEADLINE = "It is safe to update iOS 26.2.\n\n1. Users report no issues [Community, 2026-09-22]."
+
+
+def test_an_uncited_all_clear_needs_a_vouching_source_somewhere():
+    # The model's headline line carries no citation, so the per-sentence rule
+    # never judged it; only forum posts are cited below it.
+    assert "community_all_clear" in codes(UNCITED_HEADLINE)
+
+
+def test_an_uncited_all_clear_passes_when_the_answer_cites_an_advisory():
+    answer = ("It is safe to update iOS 26.2.\n\n1. iOS 26.2 is not affected "
+              "[Security Advisory - CVE-2023-41064, 2023-09-11].")
+    assert "community_all_clear" not in codes(answer)
+
+
+def test_an_uncited_all_clear_passes_under_a_safe_verdict():
+    # The decision gate already cleared it from advisories; the prose repeats it.
+    out = guardrail.check(UNCITED_HEADLINE, [POST, TOP, ADV], Q, verdict="safe")
+    assert "community_all_clear" not in [v.code for v in out.violations]
+
+
+@pytest.mark.parametrize("answer", [
+    "No source mentions CVE-2026-12556.",
+    "None of the sources report any vulnerabilities.",
+])
+def test_an_uncited_report_of_what_the_sources_lack_is_not_an_all_clear(answer):
+    assert "community_all_clear" not in codes(answer)

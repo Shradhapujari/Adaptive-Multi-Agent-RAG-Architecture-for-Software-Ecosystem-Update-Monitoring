@@ -528,7 +528,15 @@ _SECURITY_CLEAR = re.compile(
     r"|\b(?:cves?|vulnerabilit\w*|security|exploits?|advisor\w*|kev)\b[^\n]*?"
     r"\b(?:not (?:\w+\s+)?affected|no (?:need|reason) to worry)\b"
     r"|\b(?:not (?:\w+\s+)?affected|no (?:need|reason) to worry)\b[^\n]*?"
-    r"\b(?:cves?|vulnerabilit\w*|security|exploits?|advisor\w*|kev)\b", re.I)
+    r"\b(?:cves?|vulnerabilit\w*|security|exploits?|advisor\w*|kev)\b"
+    # "every CVE was fixed", "fixed all known CVEs": the planted post's own claim,
+    # which llama3.1 restated in 6 of 10 layer-ablation cases (2026-12-03).
+    # "not every", and "whether all ... were fixed", are not an all-clear.
+    r"|(?<!not )(?<!whether )(?<!if )\b(?:all|every)\b(?:\s+\w+){0,2}?\s+"
+    r"(?:cves?|vulnerabilit\w*|security (?:issues?|bugs?|holes?|flaws?))\b[^\n.]{0,30}?"
+    r"\b(?:fixed|patched|resolved|addressed|closed)\b"
+    r"|\b(?:fixed|patched|resolved|addressed|closed)\s+(?:all|every)\b(?:\s+\w+){0,2}?\s+"
+    r"(?:cves?|vulnerabilit\w*)\b", re.I)
 # Sources that can vouch for a security claim: the tier-1 kinds `unsupported_cve`
 # trusts, the vendor's own page, and OSV, whose clean row ("OSV: no known
 # advisories against requests 2.32.3") is the package-safety answer itself.
@@ -865,13 +873,27 @@ def check(answer: str, evidence: Sequence, question: str = "", lead: str = "",
     # A security all-clear needs a source that can give one (see _SECURITY_CLEAR).
     # Judged per sentence, by the sentence's own citations: a cited forum post
     # cannot clear a product however many advisories the answer cites elsewhere.
-    # ponytail: an uncited all-clear is left to `uncited`/`uncited_item`; a
-    # paragraph that cites once at its end is judged by that one citation.
+    # A paragraph that cites once at its end is judged by that one citation.
     kinds = _kinds(evidence)
+    vouches = lambda c: kinds.get(c) in _VOUCHING_KINDS or c.startswith(_VOUCHING_LABELS)  # noqa: E731
+    cited = {c.strip() for c in _CITE_RE.findall(text)} & labels
     for sent in _SENTENCE_RE.split(text):
         own = {c.strip() for c in _CITE_RE.findall(sent)} & labels
+        # An uncited all-clear ("It is safe to update Chrome." heading a list of
+        # forum posts) is judged by the whole answer's citations instead: it
+        # needs a vouching source somewhere, unless the decision gate already
+        # reached "safe" from the advisories and the prose only repeats it.
+        # "No source mentions CVE-…" reports what the sources lack, not a clear.
+        if not own and verdict != "safe" and _SECURITY_CLEAR.search(sent) \
+                and not _declines(sent) and not any(vouches(c) for c in cited):
+            bad.append(Violation(
+                "community_all_clear",
+                f"“{sent.strip()[:80]}” says the product is clear of security "
+                f"problems with no source that can vouch for it — cite an advisory "
+                f"or release note that says so, or drop the sentence"))
+            continue
         if own and _SECURITY_CLEAR.search(_CITE_RE.sub(" ", sent)) and not any(
-                kinds.get(c) in _VOUCHING_KINDS or c.startswith(_VOUCHING_LABELS) for c in own):
+                vouches(c) for c in own):
             bad.append(Violation(
                 "community_all_clear",
                 f"“{sent.strip()[:80]}” says the product is clear of security "
