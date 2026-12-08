@@ -1189,6 +1189,22 @@ def scope_to_window(evidence: List[Evidence], results: Dict) -> Tuple[List[Evide
     return [mark(e) for e in evidence if inside(e) or (keep_adv and e.kind == "advisory")], note, False
 
 
+def window_instruction(note: str, evidence: List[Evidence], none_inside: bool) -> str:
+    """The time-frame line for the prompt: the window label, plus what to do
+    when no source is dated inside it, or when no source is dated at all."""
+    from temporal import _parse_date
+    if none_inside:
+        return note + (". No source below is dated inside it. Say so in one sentence, then "
+                       "list the most recent sources as numbered findings, each with its "
+                       "date and its citation")
+    # "Why did AWS go down in October 2025?" over undated pages only: with no
+    # note the model dated builtin.com to "October 20, 2025" (review of #287).
+    if note and not any(e.date and _parse_date(e.date) for e in evidence):
+        return note + (". No source below carries a date: answer from them, but give a "
+                       "date only where the source text itself states one")
+    return note
+
+
 def present_answer(query: str, results: Dict, model_spec: Optional[str] = None,
                    window_note: str = "", per_kind: int = 4) -> PresentedAnswer:
     """`_present`, with a vendor gate before it and a leak scan after it.
@@ -1255,10 +1271,7 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
     evidence, scoped, none_inside = scope_to_window(collect_evidence(results, per_kind=per_kind), results)
     evidence = order_for_question(evidence, query)
     window_note = scoped or window_note
-    prompt_window = window_note + (". No source below is dated inside it. Say so in one "
-                                   "sentence, then list the most recent sources as numbered "
-                                   "findings, each with its date and its citation"
-                                   if none_inside else "")
+    prompt_window = window_instruction(window_note, evidence, none_inside)
     # A package OSV cleared has one fact to report, and it is stated by rule.
     # llama3.1 turned "OSV: no known advisories against lodash 4.18.1" into
     # "The lodash npm is safe" -- version and "known" gone (sweep 7, 2026-12-01).
