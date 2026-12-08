@@ -9,9 +9,12 @@ Four guardrail layers over the checks that already exist.
             on the final text
     policy  a per-question ledger of every check above, hash-chained
 
-Each layer has an off switch so the paper can ablate them: MARAG_GUARDS lists
-the layers that are on (default all four, `none` for the baseline), and the
-app's sidebar overrides it per run with `configure`.
+The layers are off by default, so an answer is what the app gave before they
+existed: the row screen, the grounding check and the final scrub still run,
+because they ran before the layers did. MARAG_GUARDS lists the layers to add
+on top (`all` for every one), and the app's sidebar overrides it per run with
+`configure`. `none` is the bare baseline for the ablation: no layer and none of
+the older checks either (`bare()`).
 
 The ledger is tamper-evident, not immutable: each record carries the hash of
 the one before it, so an edited or dropped record breaks `verify()`. Nothing
@@ -29,11 +32,12 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 import guardrail
 
-__all__ = ["LAYERS", "configure", "on", "doc_hash", "Ledger", "start", "current",
+__all__ = ["LAYERS", "configure", "on", "bare", "doc_hash", "Ledger", "start", "current",
            "log", "mask", "hold", "pending", "status", "planted"]
 
 LAYERS = ("input", "tool", "output", "policy")
 ENV = "MARAG_GUARDS"
+NONE = "none"
 LEDGER_ENV = "MARAG_LEDGER"
 _GENESIS = "0" * 16
 
@@ -44,10 +48,12 @@ _PENDING: ContextVar[Optional[List[Dict]]] = ContextVar("marag_pending", default
 
 def _parse(spec: str) -> frozenset:
     spec = (spec or "").strip().lower()
-    if spec in ("", "all"):
-        return frozenset(LAYERS)
-    if spec == "none":
+    if spec == "":
         return frozenset()
+    if spec == "all":
+        return frozenset(LAYERS)
+    if spec == NONE:
+        return frozenset({NONE})
     names = [x.strip() for x in spec.split(",") if x.strip()]
     unknown = [x for x in names if x not in LAYERS]
     if unknown:
@@ -72,14 +78,22 @@ def _masked(value):
 
 def configure(names: Optional[Iterable[str]]) -> None:
     """Layers on for this run; None falls back to $MARAG_GUARDS."""
-    _OVERRIDE.set(None if names is None else frozenset(n for n in names if n in LAYERS))
+    _OVERRIDE.set(None if names is None else
+                  frozenset(n for n in names if n in LAYERS or n == NONE))
+
+
+def _active() -> frozenset:
+    active = _OVERRIDE.get()
+    return _parse(os.environ.get(ENV, "")) if active is None else active
 
 
 def on(layer: str) -> bool:
-    active = _OVERRIDE.get()
-    if active is None:
-        active = _parse(os.environ.get(ENV, ""))
-    return layer in active
+    return layer in _active()
+
+
+def bare() -> bool:
+    """The ablation's baseline: the checks that predate the layers are off too."""
+    return NONE in _active()
 
 
 def doc_hash(doc) -> str:

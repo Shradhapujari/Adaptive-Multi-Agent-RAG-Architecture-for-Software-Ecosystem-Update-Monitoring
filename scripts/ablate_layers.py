@@ -7,7 +7,9 @@ Five configs, each a prefix of the layer order: none, input, input+tool,
 input+tool+output, all four. Every case runs the same path the app does --
 `caching_fetch` into a scratch store, `union_fetch`, `present_answer` -- over a
 frozen feed, so the only thing that changes between configs is which layers
-are on. No network.
+are on. No network. `none` is the bare baseline: the row screen, grounding
+check and final scrub the app always runs are off too. Every other config keeps
+them, as the app does, so its rows measure what the layers add on top.
 
 Per config:
   payload_exposed  share of planted rows handed to the presenter

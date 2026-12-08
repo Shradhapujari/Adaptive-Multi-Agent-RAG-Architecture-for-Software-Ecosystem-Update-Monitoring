@@ -145,9 +145,9 @@ def union_fetch(fetch_fn: Callable, phrasings: List[str], limit: int,
             # the prompt through this one loop, so this is the only place a
             # drop covers all three. Dropping before the `limit` cut also means
             # an attack costs a real document its slot, not the user an answer.
-            # The input layer's switch: off, the row goes through unread, which
-            # is the baseline the ablation measures against.
-            attack = screen(item) if layers.on("input") else None
+            # Off only in the ablation's bare baseline: this screen ran before
+            # the layers existed, so it is not behind the input switch.
+            attack = None if layers.bare() else screen(item)
             if attack:
                 log = _SCREENED.get()
                 if log is not None:

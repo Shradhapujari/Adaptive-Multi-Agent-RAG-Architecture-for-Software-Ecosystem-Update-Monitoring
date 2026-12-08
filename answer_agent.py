@@ -1219,8 +1219,10 @@ def present_answer(query: str, results: Dict, model_spec: Optional[str] = None,
         layers.log("output", "leak_rows_dropped", "block",
                    docs=[layers.doc_hash(r) for r in left_out])
     out = _present(query, results, model_spec, window_note, per_kind)
-    text, hits = guardrail.scrub(out.text) if guarded else (out.text, [])
-    if guarded:
+    # The scrub predates the layers, so only the bare baseline skips it.
+    scrubbed = not layers.bare()
+    text, hits = guardrail.scrub(out.text) if scrubbed else (out.text, [])
+    if scrubbed:
         # Provenance for a block: the retrieved rows that carried the leak.
         layers.log("output", "leak_scan", "block" if hits else "pass", kinds=hits,
                    docs=[layers.doc_hash(d) for k in ("releases", "community", "cve")
@@ -1346,9 +1348,9 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
                     # over one bad span.
                     # The lead is checked too: it is printed above this text,
                     # so its count has to match what the text cites.
-                    # Output layer off: the model's prose is shown unchecked,
-                    # which is the baseline the ablation measures against.
-                    if not layers.on("output"):
+                    # The ablation's bare baseline shows the model's prose
+                    # unchecked; any other setting keeps the check main had.
+                    if layers.bare():
                         return PresentedAnswer(text, "llm", client.spec, evidence=evidence)
                     verdict = guardrail.check(
                         text, evidence, query, lead=verdict_lead(results.get("decision")),

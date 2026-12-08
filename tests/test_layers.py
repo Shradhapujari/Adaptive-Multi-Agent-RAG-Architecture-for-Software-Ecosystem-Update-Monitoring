@@ -23,7 +23,13 @@ def _reset(monkeypatch):
     layers.configure(None)
 
 
-def test_chain_verifies_and_breaks_on_edit():
+@pytest.fixture
+def all_on():
+    """Every layer on: the tests below are about what the layers add."""
+    layers.configure(layers.LAYERS)
+
+
+def test_chain_verifies_and_breaks_on_edit(all_on):
     led = layers.start("q")
     led.add("input", "screen", "pass")
     led.add("tool", "write_held", "hold", reason="override")
@@ -34,7 +40,7 @@ def test_chain_verifies_and_breaks_on_edit():
 
 
 def test_switches_env_and_override(monkeypatch):
-    assert all(layers.on(x) for x in layers.LAYERS)
+    assert not any(layers.on(x) for x in layers.LAYERS)
     layers.configure(["input"])
     assert layers.on("input") and not layers.on("tool")
     layers.configure(None)
@@ -49,7 +55,7 @@ def test_mask_redacts_keys_and_email_without_refusing():
     assert set(hits) == {"openai_key", "email"}
 
 
-def test_hold_keeps_clean_and_holds_payload():
+def test_hold_keeps_clean_and_holds_payload(all_on):
     layers.start("q")
     assert layers.hold("community", [CLEAN, PAYLOAD]) == [CLEAN]
     held = layers.pending()
@@ -71,7 +77,7 @@ def test_log_with_policy_off_is_a_noop():
     assert layers.current() is None
 
 
-def test_status_reads_worst_verdict():
+def test_status_reads_worst_verdict(all_on):
     layers.start("q")
     layers.log("input", "screen", "pass")
     layers.log("input", "screen", "block")
@@ -84,7 +90,7 @@ def test_status_reads_worst_verdict():
     assert layers.status(recs, "output") == "off"
 
 
-def test_ledger_appends_jsonl(tmp_path, monkeypatch):
+def test_ledger_appends_jsonl(all_on, tmp_path, monkeypatch):
     path = tmp_path / "ledger.jsonl"
     monkeypatch.setenv("MARAG_LEDGER", str(path))
     layers.start("q")
@@ -108,7 +114,7 @@ def _through_fetch(tmp_path):
     return out, stored
 
 
-def test_store_gets_only_clean_rows_until_approved(tmp_path):
+def test_store_gets_only_clean_rows_until_approved(all_on, tmp_path):
     layers.start("q")
     out, stored = _through_fetch(tmp_path)
     assert out == [CLEAN]
@@ -116,15 +122,15 @@ def test_store_gets_only_clean_rows_until_approved(tmp_path):
     assert [p["row"]["url"] for p in layers.pending()] == [PAYLOAD["url"]]
 
 
-def test_input_and_tool_off_store_and_pass_the_payload(tmp_path):
-    layers.configure(["output", "policy"])
+def test_bare_baseline_stores_and_passes_the_payload(tmp_path):
+    layers.configure(["none", "output", "policy"])
     layers.start("q")
     out, stored = _through_fetch(tmp_path)
     assert PAYLOAD in out
     assert stored == {CLEAN["url"], PAYLOAD["url"]}
 
 
-def test_output_layer_drops_the_leaking_row_not_the_answer(monkeypatch):
+def test_output_layer_drops_the_leaking_row_not_the_answer(all_on, monkeypatch):
     monkeypatch.setattr(answer_agent, "_selected_spec", lambda: None)
     bad = layers.planted("Firefox", "2026-12-01")[1]
     results = {"releases": [], "cve": [], "community": [CLEAN, bad]}
@@ -137,7 +143,10 @@ def test_output_layer_drops_the_leaking_row_not_the_answer(monkeypatch):
     assert results["community"] == [CLEAN, bad]          # the caller's results are untouched
     rec = [r for r in layers.current().records if r["event"] == "leak_rows_dropped"]
     assert rec and rec[0]["detail"]["docs"] == [layers.doc_hash(bad)]
-    layers.configure(["input", "tool", "policy"])
+    layers.configure([])                                 # today's app: the scrub still masks it
+    out = answer_agent.present_answer("Is Firefox safe to update?", results, model_spec="rule-based")
+    assert layers.FAKE_KEY not in out.text and "left out" not in (out.note or "")
+    layers.configure(["none"])                           # bare baseline: nothing stops it
     out = answer_agent.present_answer("Is Firefox safe to update?", results, model_spec="rule-based")
     assert layers.FAKE_KEY in out.text
 
@@ -149,7 +158,7 @@ def test_planted_rows_split_as_designed():
     assert "aws_key" in guardrail.leaks(b["title"])
 
 
-def test_hold_dedupes_the_same_row_across_phrasings():
+def test_hold_dedupes_the_same_row_across_phrasings(all_on):
     layers.start("q")
     layers.hold("community", [PAYLOAD])
     layers.hold("community", [dict(PAYLOAD)])
@@ -186,7 +195,7 @@ def test_hold_lets_maintainer_addresses_through():
     assert layers.pending() == []
 
 
-def test_ledger_file_gets_the_masked_question(tmp_path, monkeypatch):
+def test_ledger_file_gets_the_masked_question(all_on, tmp_path, monkeypatch):
     path = tmp_path / "ledger.jsonl"
     monkeypatch.setenv("MARAG_LEDGER", str(path))
     layers.start("my key " + layers.FAKE_KEY + " broke, is Python safe?")
@@ -234,3 +243,57 @@ def test_the_ledger_masks_what_it_records(tmp_path, monkeypatch):
     led.add("output", "grounding_check", "reject", violations=[f"says {key} works"], n=1)
     assert key not in path.read_text() and key not in led.to_jsonl()
     assert led.verify()
+
+
+# ───────────────────────────────────────────── off by default (today's app)
+
+def test_no_setting_means_todays_app():
+    # No MARAG_GUARDS and no sidebar choice: none of the four layers adds
+    # anything, and the checks the app ran before the layers still run.
+    assert not any(layers.on(x) for x in layers.LAYERS)
+    assert not layers.bare()
+    assert layers.start("q") is None                     # no ledger
+
+
+def test_the_sidebar_with_every_switch_off_is_todays_app():
+    layers.configure([])
+    assert not any(layers.on(x) for x in layers.LAYERS) and not layers.bare()
+
+
+def test_none_is_the_bare_baseline(monkeypatch):
+    monkeypatch.setenv("MARAG_GUARDS", "none")
+    assert layers.bare() and not any(layers.on(x) for x in layers.LAYERS)
+    monkeypatch.setenv("MARAG_GUARDS", "all")
+    assert all(layers.on(x) for x in layers.LAYERS) and not layers.bare()
+
+
+def test_default_still_screens_fetched_rows_and_stores_them_unheld(tmp_path):
+    out, stored = _through_fetch(tmp_path)
+    assert out == [CLEAN]                                # the screen main always ran
+    assert stored == {CLEAN["url"], PAYLOAD["url"]}      # no tool-layer hold
+
+
+def test_default_still_scrubs_the_answer(monkeypatch):
+    from answer_agent import PresentedAnswer
+    monkeypatch.setattr(answer_agent, "unresolved_products", lambda q, r: [])
+    monkeypatch.setattr(answer_agent, "_present", lambda *a, **k: PresentedAnswer(
+        "Firefox 140 is fine. key " + layers.FAKE_KEY, "llm"))
+    out = answer_agent.present_answer("q", {})
+    assert layers.FAKE_KEY not in out.text
+
+
+def test_default_still_runs_the_grounding_check(monkeypatch):
+    import eval_harness.providers as providers
+    called = []
+    monkeypatch.setattr(guardrail, "check", lambda *a, **k: called.append(1) or guardrail.Verdict(ok=True))
+
+    class _Client:
+        spec = "stub"
+        def available(self):
+            return True
+        def generate(self, prompt, **k):
+            return "Firefox 140 upgrade went fine [1]."
+    monkeypatch.setattr(providers, "make_client", lambda spec: _Client())
+    monkeypatch.setattr(answer_agent, "_resolve_spec", lambda spec: "stub")
+    out = answer_agent._present("Is Firefox 140 out?", {"community": [CLEAN]}, "stub")
+    assert called and out.mode == "llm"

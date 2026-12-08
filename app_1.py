@@ -696,7 +696,7 @@ def terminal_sources(query: str, rewritten: str, already: list, kinds=None,
         # Screened per pool, but into one log: a row carrying an instruction is
         # dropped before it can reach the ranker, the evidence list or the
         # prompt, the same as `union_fetch` does for this app's own fetches.
-        pools[pool], drops = _screen(out) if layers.on("input") else (out, [])
+        pools[pool], drops = (out, []) if layers.bare() else _screen(out)
         dropped += [{"doc": d, "pattern": pat} for d, pat in drops]
         for d, pat in drops:
             layers.log("input", "screen", "block", pattern=pat, doc=layers.doc_hash(d))
@@ -3216,9 +3216,12 @@ def _tab_guardrails(results: dict, presented) -> None:
 
 _LAYER_LABEL = {"input": "Input layer", "tool": "Tool layer",
                 "output": "Output layer", "policy": "Policy layer"}
-_LAYER_HELP = {"input": "guardrail.screen on every fetched row; keys and email masked in the question.",
+# Off by default: each switch adds to the checks the app always runs (the row
+# screen, the grounding check, the final scrub), it does not stand in for them.
+_LAYER_HELP = {"input": "Keys and email masked in the question. Fetched rows are screened either way.",
                "tool": "A row the screen or leak scan flags waits for approval before it is stored.",
-               "output": "guardrail.check on model prose; guardrail.scrub on the final answer.",
+               "output": "A source carrying a credential is left out before the answer is written. "
+                         "The grounding check and final scrub run either way.",
                "policy": "Every check above, recorded with document hashes, each record chained "
                          "to the last. Off: the run leaves no record."}
 _TILE = {"pass": ("✅", "Pass"), "flag": ("⚠️", "Flag"), "block": ("⛔", "Block"), "off": ("⚪", "Off")}
@@ -3231,6 +3234,8 @@ def _guard_panel(results: dict) -> None:
     fragment: an Approve click reruns only that part, so the answer above it
     stays on screen instead of vanishing with the rerun.
     """
+    if not results.get("guards"):
+        return          # every layer off: the page is the app as it was before them
     records = results.get("ledger") or []
     run_id = records[0]["hash"] if records else f"nolog-{id(results)}"
     run = st.session_state.get("guard_run")
