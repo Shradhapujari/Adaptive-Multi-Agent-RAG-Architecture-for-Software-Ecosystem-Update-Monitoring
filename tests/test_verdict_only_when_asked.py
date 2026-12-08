@@ -93,3 +93,26 @@ def test_the_console_records_whether_the_verdict_was_asked_for():
     none = {"decision": None}
     app_1._mark_asked(none, "What is Chrome 131?")
     assert none["decision"] is None
+
+
+# Review of #263 (2026-12-07): these ask whether the reader is exposed, which
+# is what the verdict answers, but matched no safety word, so "Patch now" was
+# dropped from the answer while its badge still showed.
+@pytest.mark.parametrize("q", [
+    "Am I affected by Chrome 131?",
+    "Is my Chrome 131 patched?",
+    "Has Chrome 131 been fixed?",
+    "Is my server exposed?",
+    "Are we still unpatched on Linux 6.8?",
+])
+def test_an_exposure_question_asks_for_the_verdict(q):
+    assert asks_verdict(q)
+
+
+@pytest.mark.parametrize("q", [
+    "What bugs were fixed in Chrome recently?",
+    "What was patched in Chrome 131?",
+    "Which Chrome versions are affected?",
+])
+def test_a_what_was_fixed_question_still_does_not(q):
+    assert not asks_verdict(q)
