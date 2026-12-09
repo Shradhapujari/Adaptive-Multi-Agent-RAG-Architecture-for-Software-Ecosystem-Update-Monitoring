@@ -107,6 +107,47 @@ def _unsourced_all_clear(text: str, question: str, haystack: str) -> List[str]:
     return out
 
 
+# "Syncing connections may be broken after updating to v2.0.12 [Community -
+# r/Syncthing]" (live, 2026-12-06): the post was "Will Update to New Version
+# Break Current Connections", a user asking before updating. A post whose only
+# failure word sits in a question, and which states no symptom anywhere else,
+# reports nothing.
+# Forward-looking only: "Did the update break X?" and "Why is X crashing?" are
+# usually written by someone who has the problem.
+# ponytail: a word list; a "did"/"is" title stays a report until a live case
+# shows otherwise.
+_ASKING = re.compile(r"^\W*(?:will|would|should|could|can)\b(?!['\u2019]t|\s+(?:no|not|never)\b)|\bwill (?:it|this|that|they|updating)\b", re.I)
+_REPORTING = re.compile(r"\b(?:anyone else|for anyone|just me|only one|also having|same (?:issue|problem))\b", re.I)
+_SYMPTOM = re.compile(r"\b(?:no longer|can'?t|cannot|stopped|not work\w*|won'?t|errors?|issues?|"
+                      r"problems?|glitch\w*|missing|disappear\w*|hang\w*|lag\w*|black screen)\b", re.I)
+_TELLS_ASKING = re.compile(r"\b(?:ask\w*|wonder\w*|whether|question\w*|worried|concern\w*)\b", re.I)
+
+
+def _asks_only(e) -> bool:
+    """A post titled as a question whose other sentences state no failure."""
+    get = (lambda k: getattr(e, k, "")) if not isinstance(e, dict) else (lambda k: e.get(k, ""))
+    title = re.sub(r"\[/?untrusted[^\]]*\]", " ", str(get("title") or ""))
+    body = re.sub(r"\[/?untrusted[^\]]*\]", " ", str(get("detail") or ""))
+    said = [x for x in re.split(r"(?<=[.!?])\s+", f"{title.strip()}. {body.strip()}") if x.strip()]
+    if not said or not _ASKING.search(said[0].strip()) or _REPORTING.search(f"{title} {body}"):
+        return False
+    stated = " ".join(x for x in said if not _ASKING.search(x.strip()))
+    return not (_FAILURE.search(stated) or _SYMPTOM.search(stated))
+
+
+def _question_as_report(text: str, evidence: Sequence) -> List[str]:
+    """Labels of asking-only posts an answer sentence cites as a failure."""
+    asking = {str(getattr(e, "label", "") if not isinstance(e, dict) else e.get("label", "")).strip()
+              for e in evidence or () if _asks_only(e)}
+    out = []
+    for sent in re.split(r"(?<=[.!?\]])\s+|\n+", text):
+        cites = {c.strip() for c in _CITE_RE.findall(sent)}
+        if (cites and cites <= asking and _FAILURE.search(_CITE_RE.sub(" ", sent))
+                and not _TELLS_ASKING.search(sent)):
+            out += sorted(cites - set(out))
+    return out
+
+
 # "Firefox is crashing due to several security vulnerabilities fixed in version
 # 161" (demo sweep 7): a failure blamed on the advisories, and no source that
 # reports the failure names a vulnerability.
@@ -732,6 +773,10 @@ def check(answer: str, evidence: Sequence, question: str = "", lead: str = "",
             "unsourced_all_clear", f"the answer denies “{word}”, but no source says "
                                    f"that — report what the sources say, or that they "
                                    f"report no such problem"))
+    for label in _question_as_report(text, evidence):
+        bad.append(Violation(
+            "question_as_report", f"[{label}] only asks whether it will break and reports "
+                                  f"no failure \u2014 say the user asked, or leave it out"))
     for feature in _unbacked_support(text, haystack):
         bad.append(Violation(
             "unbacked_support", f"the answer says whether “{feature[:60]}” is "
