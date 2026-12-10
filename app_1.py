@@ -204,17 +204,39 @@ def _llama_rewrite(prompt: str) -> str:
     return out.strip(" \"'").strip()
 
 
+def _dropped(query: str, rewrite: str) -> List[str]:
+    """Products and versions the question names that the rewrite no longer does.
+
+    The rewrite is fetched alongside the question, so losing the product costs
+    no recall; it costs precision, because "browser security patch notes"
+    fetches every browser's rows into a pool with a handful of slots. A product
+    asked about by alias ("kernel") counts as kept under either name.
+    """
+    low = rewrite.lower()
+    lost = [v.name for v in vendor.detect_vendors(query)
+            if v.name not in low and v.matched.lower() not in low]
+    # ponytail: dotted versions only; a bare "11" is as often a day or a count.
+    kept = set(extract_versions(rewrite, multipart_only=True))
+    return lost + [v for v in extract_versions(query, multipart_only=True)
+                   if v not in kept]
+
+
 def rewrite_query(query: str) -> Rewrite:
     """Rewrite for retrieval with Llama 3.1, or by rule, saying which."""
     prompt = rules_block() + f"""You are a software update search expert.
 Rewrite this query to better match software update documents and Reddit posts.
 Focus on: bug fixes, security patches, release notes, CVE vulnerabilities, version updates.
+Keep all product names and version numbers exactly as written in the query.
 Query: "{query}"
 Return ONLY the rewritten query in under 15 words, nothing else:"""
 
     try:
         out = _llama_rewrite(prompt)
         if out:
+            lost = _dropped(query, out)
+            if lost:
+                return Rewrite(_rule_based_rewrite(query), mode="rule-based",
+                               note=f"llama3.1 rewrite dropped {', '.join(lost)}")
             return Rewrite(out, mode="llm", model="llama3.1")
         return Rewrite(_rule_based_rewrite(query), mode="rule-based",
                        note="llama3.1 returned an empty rewrite")
