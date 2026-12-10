@@ -204,21 +204,33 @@ def _llama_rewrite(prompt: str) -> str:
     return out.strip(" \"'").strip()
 
 
-def _dropped(query: str, rewrite: str) -> List[str]:
-    """Products and versions the question names that the rewrite no longer does.
+def _unfaithful(query: str, rewrite: str) -> List[str]:
+    """What the rewrite lost or made up, as "dropped X" / "added Y"; empty if neither.
 
     The rewrite is fetched alongside the question, so losing the product costs
     no recall; it costs precision, because "browser security patch notes"
-    fetches every browser's rows into a pool with a handful of slots. A product
-    asked about by alias ("kernel") counts as kept under either name.
+    fetches every browser's rows into a pool with a handful of slots. A version
+    the question never named does the same in the other direction: "iOS 14.8"
+    fetched for an iPhone error ranks 14.8 rows first.
+
+    One named product kept is enough. The detector also finds makers
+    ("wordpress" beside "welcart") and ordinary words ("integration"); on the
+    2026-12-10 sweep, requiring all of them fell back on four rewrites that
+    kept the product asked about. A product asked about by alias ("kernel")
+    counts as kept under either name.
     """
     low = rewrite.lower()
-    lost = [v.name for v in vendor.detect_vendors(query)
-            if v.name not in low and v.matched.lower() not in low]
-    # ponytail: dotted versions only; a bare "11" is as often a day or a count.
-    kept = set(extract_versions(rewrite, multipart_only=True))
-    return lost + [v for v in extract_versions(query, multipart_only=True)
-                   if v not in kept]
+    named = vendor.detect_vendors(query)
+    faults = []
+    if named and not any(v.name in low or v.matched.lower() in low for v in named):
+        faults += [f"dropped {v.name}" for v in named]
+    # ponytail: dotted versions only; a bare "11" is as often a day or a count,
+    # so "Windows 10" invented for a version-less question still gets through.
+    asked = set(extract_versions(query, multipart_only=True))
+    said = set(extract_versions(rewrite, multipart_only=True))
+    faults += [f"dropped {v}" for v in sorted(asked - said)]
+    faults += [f"added {v}" for v in sorted(said - asked)]
+    return faults
 
 
 def rewrite_query(query: str) -> Rewrite:
@@ -233,10 +245,10 @@ Return ONLY the rewritten query in under 15 words, nothing else:"""
     try:
         out = _llama_rewrite(prompt)
         if out:
-            lost = _dropped(query, out)
-            if lost:
+            faults = _unfaithful(query, out)
+            if faults:
                 return Rewrite(_rule_based_rewrite(query), mode="rule-based",
-                               note=f"llama3.1 rewrite dropped {', '.join(lost)}")
+                               note=f"llama3.1 rewrite {', '.join(faults)}")
             return Rewrite(out, mode="llm", model="llama3.1")
         return Rewrite(_rule_based_rewrite(query), mode="rule-based",
                        note="llama3.1 returned an empty rewrite")
