@@ -378,6 +378,34 @@ def _kb_products() -> Dict:
         return {}
 
 
+def _makers() -> Dict[str, List[str]]:
+    """Owners in vendor_kb.json that are not themselves products, each with the
+    products on file for it: "microsoft" -> ["edge", "windows"]."""
+    kb = _kb_products()
+    out: Dict[str, List[str]] = {}
+    for name, p in kb.items():
+        owner = (p or {}).get("owner", "").lower()
+        if owner and owner not in kb:
+            out.setdefault(owner, []).append(name)
+    return out
+
+
+def makers_only(found: Sequence[VendorMatch]) -> Dict[str, List[str]]:
+    """{maker: its products on file} when every name found is a maker and none
+    is a product, else {}. "Is it safe to update Microsoft?" searched every
+    Microsoft advisory and could say "Patch now" from SharePoint, Windows and
+    Outlook together (Dr. Berhe, 2026-11-16). "Microsoft Teams" resolves to
+    the product and is not one of these. Synology, QNAP and GitLab are matched
+    by their site (`_maker_prefix`), not listed as owners, so they still answer.
+
+    ponytail: only owners in vendor_kb.json count, so Adobe or Cisco still
+    answer as one product; listing one of their products there makes them makers."""
+    makers = _makers()
+    if not found or any(v.name not in makers for v in found):
+        return {}
+    return {v.name: makers[v.name] for v in found}
+
+
 # Capitalised words after a maker that name what is being said about it, not a
 # product of it: "Google Security Bulletin", "Apple Releases ...".
 _NOT_PRODUCT_WORDS = frozenset({
@@ -403,8 +431,7 @@ def _unlisted_products(query: str, catalog: set, found: List[VendorMatch]) -> Li
     words = re.findall(r"[A-Za-z][\w'-]*", query)[1:]
     if len(words) >= 3 and sum(w[0].isupper() for w in words) / len(words) >= 0.6:
         return found
-    kb = _kb_products()
-    makers = {(p or {}).get("owner", "").lower() for p in kb.values()} - set(kb) - {""}
+    makers = _makers()
     out = []
     for v in found:
         m = (not v.via_alias and v.name in makers and re.search(

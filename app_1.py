@@ -1217,6 +1217,15 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     # A "did you mean" for a question that named no known product; shown to
     # the reader, never substituted into retrieval.
     results["suggestion"] = None if g.vendors else vendor.suggest(query)
+    # "Is it safe to update Microsoft?" names a maker, not a product: ask which
+    # one before searching every advisory it owns. A live answer (outage, EOL)
+    # is about the vendor itself and still runs.
+    makers = vendor.makers_only(g.vendors)
+    if makers and not live_sources.answer_only(live_sources.kind(query, g.vendor_names), query):
+        results["makers"] = makers
+        results["decision"] = None
+        _guard_finish(results)
+        return results
     results["grounded_query"] = g.rewritten
     results["timing"]["temporal"] = round(time.time() - t0, 2)
     grounded = temporal.query
@@ -1900,7 +1909,7 @@ def run_fast(query: str, limit: int = 5, source: str = "agent") -> Optional[dict
     t0 = time.time()
     g = ground(query)
     t_ground = round(time.time() - t0, 2)
-    if len(g.vendor_names) != 1:
+    if len(g.vendor_names) != 1 or vendor.makers_only(g.vendors):
         return None
     t0 = time.time()
     errors = _reset_fetch_errors()
@@ -2500,6 +2509,8 @@ def _nvd_days(query: str, temporal) -> int:
 def _present_answer(query: str, results: dict, **kw):
     """`present_answer`, with the Short Answer's headline release attached first,
     so the Long Answer is shown it and checked against it (guardrail `latest`)."""
+    if results.get("makers"):
+        return _no_product_answer(results)
     # A live answer-only question (outage, EOL, how-to) is answered from its
     # live source, not the release feed, so no feed version is held over it.
     if (graph.asks(query) in ("version", "date")
@@ -2598,6 +2609,12 @@ def _stable_release(name: str, _hour: int) -> Optional[dict]:
 
 def _no_product_note(results: dict) -> str:
     """What to say when a question named no product this system recognises."""
+    makers = results.get("makers")
+    if makers:
+        examples = ", ".join(vendor.pretty(p) for ps in makers.values() for p in ps)
+        return (f"{' and '.join(vendor.pretty(m) for m in makers)} "
+                f"make{'s' if len(makers) == 1 else ''} many products, so I'm not giving "
+                f"a version or a verdict. Which one: {examples}…?")
     q = results.get("original_query", "")
     name = results.get("suggestion")
     fixed = vendor.respell(q) if name else None
@@ -2613,13 +2630,16 @@ def _no_product_note(results: dict) -> str:
 
 def _no_product_answer(results: dict):
     """"Which product?" as the answer, for a version/date question naming no
-    product, or None.
+    product or any question naming only a maker ("Microsoft"), or None.
 
     The headline already said so (`_tab_short`), but the answer was still
     composed from the unscoped pool and shown under Read more and in the
     source tables: "Latest Nodej.s version?" cited CVEs for rest, backdrop and
     hustoj (sweep, 2026-11-25). A live answer (EOL, outage, ...) is its own.
     """
+    if results.get("makers"):
+        return answer_agent.PresentedAnswer(text=_no_product_note(results), mode="rule-based",
+                                            note="vendor named, no product; nothing searched")
     g = results.get("grounding")
     if (g is None or getattr(g, "vendors", None)
             or (results.get("live") or {}).get("answer_only")
@@ -2793,7 +2813,7 @@ def _tab_short(results: dict, presented=None) -> None:
     no_product = g is not None and not getattr(g, "vendors", None)
     # A version/date question naming no product we recognise has no answer to
     # give: say so, and offer the likely spelling, rather than any release.
-    if asks_value and no_product:
+    if (asks_value and no_product) or results.get("makers"):
         st.markdown("### ⚪ Which product?")
         st.markdown(_no_product_note(results))
         return
