@@ -739,6 +739,37 @@ def _live_citation_rule() -> str:
     return rule
 
 
+# What a verdict means for "is it safe to update?", in the question's words.
+# "Patch now: 1 advisory document(s)..." was not enough: llama3.1 read the
+# advisories as the reason it is NOT safe and wrote "It is not safe to update
+# Outlook." under Patch now, its <thinking> block ending "Direct answer: No"
+# (live, 2026-12-10: Outlook, Edge and Firefox). Every draft was rejected and
+# the reader got the rule-composed paragraph instead of the model's.
+_STANCE_IN_WORDS = {
+    "patch_urgently": (
+        "yes, update now. The advisories describe flaws that the update fixes, so "
+        "finding one is the reason to update",
+        "Never write that it is \u201cnot safe to update\u201d, and never advise "
+        "against updating or holding off"),
+    "hold": (
+        "not yet, hold off on this update",
+        "Never tell the reader it is safe to update"),
+}
+
+
+def _stance_in_words(decision: Optional[Dict]) -> str:
+    """The verdict as an answer to \u201cshould I update?\u201d, for the prompt, or "".
+    Conditional on the question asking that: \u201cwhat broke in September?\u201d has no
+    yes or no in it."""
+    stance = _STANCE_IN_WORDS.get((decision or {}).get("verdict") or "")
+    if not stance:
+        return ""
+    answer, never = stance
+    return (f" If the question asks whether to update or whether it is safe to, the "
+            f"answer is: {answer}. State that first, in your own words, then give the "
+            f"findings. {never}.")
+
+
 def build_cited_prompt(query: str, evidence: List[Evidence],
                        window_note: str = "", decision: Optional[Dict] = None,
                        live_kind: Optional[str] = None) -> str:
@@ -756,7 +787,7 @@ def build_cited_prompt(query: str, evidence: List[Evidence],
     lead = verdict_lead(decision)
     ruled = (f"\n\nA rule-based safety gate has already decided this question "
              f"against the advisory feeds: “{lead}” Your answer must "
-             f"not contradict it.") if lead else ""
+             f"not contradict it.{_stance_in_words(decision)}") if lead else ""
     frame, citation = "", CITATION_RULE
     if live_kind:
         frame, citation = LIVE_FRAME, _live_citation_rule()
