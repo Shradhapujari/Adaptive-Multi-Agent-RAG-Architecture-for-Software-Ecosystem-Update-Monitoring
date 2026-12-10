@@ -3362,13 +3362,21 @@ def _source_rows(results: dict, presented=None) -> list:
     from eval_harness.generators import doc_id
     cited = set((results.get("decision") or {}).get("evidence_doc_ids") or [])
     in_answer = _answer_urls(results, presented)
-    rows = []
+    rows, by_url = [], {}
     for pool in ("releases", "cve", "decision_advisories", "community", "web"):
         for d in (results.get(pool) or []):
             tier = d.get("tier")
             cves = d.get("cves") or sorted(set(c.upper() for c in _CVE_ID.findall(
                 f"{d.get('title', '')} {d.get('notes', '')}")))
             did = d.get("doc_id") or doc_id(d)
+            # One document can sit in two pools: an OSV advisory is the
+            # verdict's row and, as a web row, the paragraph's. Same URL, one
+            # source -- "Sources (8)" for 4 advisories otherwise.
+            same = by_url.get(d.get("url") or None)
+            if same:
+                same["Verdict"] = same["Verdict"] or ("cited" if did in cited else "")
+                same["Answer"] = same["Answer"] or ("cited" if d["url"] in in_answer else "")
+                continue
             rows.append({
                 # community rows carry a numeric rank in `tier`; show the pool
                 "Tier": tier if isinstance(tier, str) and tier else _POOL_TIER.get(
@@ -3382,6 +3390,8 @@ def _source_rows(results: dict, presented=None) -> list:
                 "id": did,
                 "Link": d.get("url") or "",
             })
+            if d.get("url"):
+                by_url[d["url"]] = rows[-1]
     # What the verdict and the answer used first; stable, so pool order holds within.
     return sorted(rows, key=lambda r: not (r["Verdict"] or r["Answer"]))
 
@@ -3760,7 +3770,15 @@ def _question_tags(q: str, results: dict) -> List[str]:
     compare = graph._COMPARE_RE.search(q) or len(vendors) > 1
     tags = (["Compatibility question"] if results.get("compat")
             else ["Comparison question"] if compare else [])
-    tags += [_KIND_TAG[k] for k in [graph.asks(q)] if k in _KIND_TAG]
+    # A question a live source answered is named for that source's kind, the
+    # label the caption under the answer already uses: "Is Python 3.9 still
+    # supported?" came from endoflife.date and was tagged "Opinion question".
+    import live_sources
+    live = live_sources.KIND_LABEL.get((results.get("live") or {}).get("kind"))
+    if live:
+        tags = list(dict.fromkeys(tags + [f"{live} question"]))
+    else:
+        tags += [_KIND_TAG[k] for k in [graph.asks(q)] if k in _KIND_TAG]
     mode = (results.get("route") or {}).get("mode")
     return tags + ([{"fast": "Fast path", "full": "Full pipeline"}[mode]] if mode else [])
 

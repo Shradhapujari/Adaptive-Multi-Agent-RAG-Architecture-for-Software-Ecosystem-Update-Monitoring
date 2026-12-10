@@ -71,6 +71,18 @@ def test_question_tags_name_the_kind_and_the_path():
         "Fact question", "Fast path"]
 
 
+def test_question_tags_name_the_live_kind_that_answered():
+    """Live capture 2026-12-02: "Is Python 3.9 still supported?" was answered
+    from endoflife.date and tagged "Opinion question"."""
+    res = {"route": {"mode": "full"}, "live": {"kind": "eol", "answer_only": True}}
+    assert app_1._question_tags("Is Python 3.9 still supported?", res) == [
+        "End of life question", "Full pipeline"]
+    # a live comparison is one tag, not "Comparison question" twice
+    res = {"route": {"mode": "full"}, "live": {"kind": "compare", "answer_only": True}}
+    assert app_1._question_tags("Is zoom better than teams?", res) == [
+        "Comparison question", "Full pipeline"]
+
+
 def test_security_table_reads_kev_and_severity_from_the_row():
     kev = {"title": "[CISA KEV] Chrome flaw", "source": "cisa_kev", "date": "20261020",
            "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-10001", "detail": "CVE-2026-10001"}
