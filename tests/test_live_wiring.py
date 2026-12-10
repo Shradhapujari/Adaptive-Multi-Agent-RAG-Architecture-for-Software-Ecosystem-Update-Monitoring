@@ -181,6 +181,23 @@ def test_osv_rows_are_attributed_to_osv_in_sources(monkeypatch):
 
 
 
+def test_an_advisory_in_two_pools_is_one_source(monkeypatch):
+    """Live capture 2026-12-02: "Is requests 2.25.0 safe? (pip)" listed
+    "Sources (8)" for 4 advisories -- each once as the verdict's OSV row and
+    once as the paragraph's web row, same URL."""
+    monkeypatch.setattr(live_sources, "_get_json", lambda url, post=None, timeout=10: (
+        ({"vulns": [{"id": "GHSA-x", "aliases": ["CVE-2024-1"], "summary": "s",
+                     "affected": [{"ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.32.0"}]}]}]}]}, None)
+        if post else ({"info": {"version": "2.34.2"}}, None)))
+    pkg = live_sources.package_safety("Is requests 2.31.0 safe? (pip)")
+    from eval_harness.generators import doc_id
+    res = {"decision_advisories": pkg["verdict_docs"], "web": pkg["answer_docs"],
+           "decision": {"evidence_doc_ids": [doc_id(pkg["verdict_docs"][0])]}}
+    monkeypatch.setattr(app_1, "_answer_urls", lambda results, presented=None: {pkg["answer_docs"][0]["url"]})
+    rows = app_1._source_rows(res)
+    assert [(r["Tier"], r["Verdict"], r["Answer"]) for r in rows] == [("OSV", "cited", "cited")]
+
+
 def test_cve_question_keeps_its_verdict_with_web_on(empty_lake, monkeypatch):
     """Review #1: "fix" made this a how-to, and "Patch now" disappeared."""
     adv = {"title": "Chrome CVE-2024-1234", "notes": "CVE-2024-1234 use after free in Google Chrome",
