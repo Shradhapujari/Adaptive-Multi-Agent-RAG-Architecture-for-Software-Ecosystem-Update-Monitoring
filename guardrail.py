@@ -716,13 +716,15 @@ def check(answer: str, evidence: Sequence, question: str = "", lead: str = "",
     # "You should upgrade to Arch v2026.01.01." under "not enough evidence"
     # (sweep 6, 2026-11-30): the cited pages said only that the release
     # exists, and no lead line sat above the answer for the check above.
+    # The other direction is a verdict too: "It is not safe to update Microsoft
+    # Outlook." passed under the same headline (live, 2026-12-10).
     if verdict == "insufficient_evidence" and any(
-            _GO_UPDATE.search(sent) and not _DOUBT.search(sent)
+            (_GO_UPDATE.search(sent) or _DONT_UPDATE.search(sent)) and not _DOUBT.search(sent)
             for sent in re.split(r"(?<=[.!?;])\s+|\n+", text)):
         bad.append(Violation(
             "advice_without_verdict", "the verdict is that there is not enough evidence, "
-                                      "but the answer tells the reader to update — report "
-                                      "what the sources say and leave the decision open"))
+                                      "but the answer tells the reader whether to update — "
+                                      "report what the sources say and leave the decision open"))
     # "Python 3.9 is still supported" over "Python 3.9: support ended
     # 2025-10-31 (1 year ago)" (live sweep, 2026-11-25): every version and the
     # citation were real, so nothing else here caught it.

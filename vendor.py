@@ -611,7 +611,7 @@ def suggest(query: str, catalog: Optional[Sequence[str]] = None) -> Optional[str
 
 
 # Display spellings for names whose lowercase catalogue form reads wrong.
-_PRETTY = {"node.js": "Node.js", "nodejs": "Node.js", "macos": "macOS", "ios": "iOS",
+_PRETTY = {"microsoft outlook": "Outlook", "node.js": "Node.js", "nodejs": "Node.js", "macos": "macOS", "ios": "iOS",
            "postgresql": "PostgreSQL", "openssl": "OpenSSL", "gpt": "GPT"}
 
 # Typo targets that are not `known_products`: a known product is exempt from

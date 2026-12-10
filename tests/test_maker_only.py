@@ -17,7 +17,7 @@ import app_1  # noqa: E402
 import grounding  # noqa: E402
 import vendor  # noqa: E402
 
-MICROSOFT = ["edge", "windows", "Outlook", "Teams", "Office"]
+MICROSOFT = ["edge", "windows", "microsoft outlook", "Teams", "Office"]
 CATALOG = ["adobe", "cisco", "vmware", "vmware esxi", "samsung", "acrobat",
            "microsoft", "microsoft teams", "microsoft outlook", "microsoft office",
            "google", "firefox", "docker", "edge", "windows", "www.synology.com",

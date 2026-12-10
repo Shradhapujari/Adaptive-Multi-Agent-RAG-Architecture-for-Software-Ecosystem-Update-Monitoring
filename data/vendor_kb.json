@@ -42,10 +42,11 @@
     "python": {"owner": "Python Software Foundation", "kev_vendors": ["python", "python software foundation"],
       "not_this_product": ["python packaging authority"],
       "nvd_keywords": ["cpython"]
-    }
+    },
+    "microsoft outlook": {"owner": "Microsoft", "kev_vendors": ["microsoft"]}
   },
   "makers": {
-    "microsoft": ["Outlook", "Teams", "Office"],
+    "microsoft": ["Teams", "Office"],
     "google": ["Pixel"],
     "apple": ["Xcode"],
     "mozilla": ["Thunderbird"],
