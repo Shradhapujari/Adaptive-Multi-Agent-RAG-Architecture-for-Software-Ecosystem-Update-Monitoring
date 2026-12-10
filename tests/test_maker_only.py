@@ -17,24 +17,55 @@ import app_1  # noqa: E402
 import grounding  # noqa: E402
 import vendor  # noqa: E402
 
-CATALOG = ["microsoft", "microsoft teams", "microsoft outlook", "microsoft office",
+MICROSOFT = ["edge", "windows", "Outlook", "Teams", "Office"]
+CATALOG = ["adobe", "cisco", "vmware", "vmware esxi", "samsung", "acrobat",
+           "microsoft", "microsoft teams", "microsoft outlook", "microsoft office",
            "google", "firefox", "docker", "edge", "windows", "www.synology.com",
            "synology assistant", "www.qnap.com", "about.gitlab.com"]
 
 
 def _makers(q):
-    return vendor.makers_only(vendor.detect_vendors(q, CATALOG))
+    return vendor.makers_only(vendor.detect_vendors(q, CATALOG), q)
 
 
 @pytest.mark.parametrize("q", ["Is it safe to update Microsoft?",
                                "Any Microsoft security issues this month?"])
 def test_vendor_alone_is_a_maker_with_its_products(q):
-    assert _makers(q) == {"microsoft": ["edge", "windows"]}
+    assert _makers(q) == {"microsoft": MICROSOFT}
+
+
+@pytest.mark.parametrize("q, maker", [
+    ("Any Adobe security issues?", "adobe"), ("Is it safe to update Cisco?", "cisco"),
+    ("Is it safe to update VMware?", "vmware"), ("Is it safe to update Samsung?", "samsung")])
+def test_a_maker_with_no_product_on_file_is_asked_too(q, maker):
+    # Listed under `makers` in vendor_kb.json, with examples to offer.
+    assert list(_makers(q)) == [maker] and _makers(q)[maker]
+
+
+def test_patch_tuesday_is_about_the_whole_release():
+    assert _makers("Microsoft Patch Tuesday issues?") == {}
+    assert _makers("Any problems with this month's Microsoft patch tuesday?") == {}
+
+
+def test_bare_outlook_is_the_microsoft_product():
+    names = lambda q: [v.name for v in vendor.detect_vendors(q, CATALOG)]
+    assert names("Is it safe to update Outlook?") == ["microsoft outlook"]
+    assert names("Is it safe to update Microsoft Outlook?") == ["microsoft outlook"]
+    assert names("What's the outlook for Windows 12?") == ["windows"]
+
+
+def test_microsoft_365_is_a_product():
+    assert [v.name for v in vendor.detect_vendors("Is it safe to update Microsoft 365?", CATALOG)] \
+        == ["microsoft 365"]
 
 
 @pytest.mark.parametrize("q", [
     "Is it safe to update Microsoft Teams?", "Is it safe to update Microsoft Outlook?",
     "Is it safe to update Microsoft Office?", "Is Microsoft Edge safe?",
+    "Is it safe to update Microsoft 365?", "Is it safe to update Outlook?",
+    "Is it safe to update Adobe Photoshop?", "Is it safe to update Adobe Acrobat?",
+    "Is it safe to update Cisco Webex?", "Is it safe to update VMware ESXi?",
+    "Is it safe to update my Samsung Galaxy?",
     "Microsoft and Firefox updates?", "Is it safe to update Docker?",
     # Matched by their site in the catalogue: these keep answering as today.
     "Is it safe to update Synology NAS?", "Is it safe to update QNAP?",
@@ -62,10 +93,10 @@ def no_search(monkeypatch):
 def test_pipeline_asks_which_product_before_searching(no_search):
     results = app_1.run_pipeline("Is it safe to update Microsoft?", show_steps=False)
     assert no_search == []
-    assert results["makers"] == {"microsoft": ["edge", "windows"]}
+    assert results["makers"] == {"microsoft": MICROSOFT}
     presented = app_1._no_product_answer(results)
     assert presented.text.startswith("Microsoft makes many products")
-    assert "Edge, Windows" in presented.text
+    assert "Edge, Windows, Outlook, Teams, Office" in presented.text
     assert app_1._present_answer(results["original_query"], results).text == presented.text
 
 
@@ -78,6 +109,11 @@ def test_live_answer_only_question_still_runs(no_search):
     # "Is Microsoft down?" is about the service, not a product's advisories.
     with pytest.raises(RuntimeError, match="searched"):
         app_1.run_pipeline("Is Microsoft down?", show_steps=False)
+
+
+def test_patch_tuesday_question_still_runs(no_search):
+    with pytest.raises(RuntimeError, match="searched"):
+        app_1.run_pipeline("Microsoft Patch Tuesday issues?", show_steps=False)
 
 
 def test_product_question_still_runs(no_search):

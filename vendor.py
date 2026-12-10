@@ -324,6 +324,13 @@ def detect_vendors(query: str, catalog: Optional[Sequence[str]] = None,
         found.append(VendorMatch(name="go", matched="Go", via_alias=True))
         claimed.append("go")
 
+    # "Is it safe to update Outlook?" named no product: the catalogue has no
+    # bare "outlook". Capitalised only, so "the outlook for Windows 12" is not it.
+    if (re.search(r"(?<![\w.-])Outlook(?![\w-])", query) and "microsoft" not in low
+            and not overlaps("microsoft outlook")):
+        found.append(VendorMatch(name="microsoft outlook", matched="Outlook", via_alias=True))
+        claimed.append("microsoft outlook")
+
     for name in sorted(catalog, key=len, reverse=True):
         if len(found) >= limit:
             break
@@ -379,18 +386,34 @@ def _kb_products() -> Dict:
 
 
 def _makers() -> Dict[str, List[str]]:
-    """Owners in vendor_kb.json that are not themselves products, each with the
-    products on file for it: "microsoft" -> ["edge", "windows"]."""
+    """Makers that are not themselves products, each with products to offer:
+    "microsoft" -> ["edge", "windows", "Outlook", ...]. An owner in
+    vendor_kb.json is one, with the products on file for it; the file's
+    `makers` section adds makers with no product on file (Adobe, Cisco) and
+    more examples for the ones that have."""
     kb = _kb_products()
     out: Dict[str, List[str]] = {}
     for name, p in kb.items():
         owner = (p or {}).get("owner", "").lower()
         if owner and owner not in kb:
             out.setdefault(owner, []).append(name)
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data",
+                               "vendor_kb.json"), encoding="utf-8") as fh:
+            extra = json.load(fh).get("makers") or {}
+    except (OSError, ValueError):
+        extra = {}
+    for maker, examples in extra.items():
+        have = {e.lower() for e in out.get(maker, [])}
+        out.setdefault(maker, []).extend(e for e in examples if e.lower() not in have)
     return out
 
 
-def makers_only(found: Sequence[VendorMatch]) -> Dict[str, List[str]]:
+# A question about the maker's whole release, not one product of it.
+_VENDOR_WIDE = re.compile(r"patch\s+tuesday", re.I)
+
+
+def makers_only(found: Sequence[VendorMatch], query: str = "") -> Dict[str, List[str]]:
     """{maker: its products on file} when every name found is a maker and none
     is a product, else {}. "Is it safe to update Microsoft?" searched every
     Microsoft advisory and could say "Patch now" from SharePoint, Windows and
@@ -398,10 +421,13 @@ def makers_only(found: Sequence[VendorMatch]) -> Dict[str, List[str]]:
     the product and is not one of these. Synology, QNAP and GitLab are matched
     by their site (`_maker_prefix`), not listed as owners, so they still answer.
 
-    ponytail: only owners in vendor_kb.json count, so Adobe or Cisco still
-    answer as one product; listing one of their products there makes them makers."""
+    "Microsoft Patch Tuesday issues?" is about the whole monthly release, so it
+    still answers.
+
+    ponytail: a hand list (vendor_kb.json owners and `makers`); a maker not on
+    it (Intel, Sony) still answers as one product until it is added."""
     makers = _makers()
-    if not found or any(v.name not in makers for v in found):
+    if not found or _VENDOR_WIDE.search(query) or any(v.name not in makers for v in found):
         return {}
     return {v.name: makers[v.name] for v in found}
 
@@ -435,7 +461,7 @@ def _unlisted_products(query: str, catalog: set, found: List[VendorMatch]) -> Li
     out = []
     for v in found:
         m = (not v.via_alias and v.name in makers and re.search(
-            rf"(?<![\w.-])(?i:{re.escape(v.matched)})\s+([A-Z][\w-]*)(?![\w-])", query))
+            rf"(?<![\w.-])(?i:{re.escape(v.matched)})\s+([A-Z][\w-]*|365)(?![\w-])", query))
         word = m.group(1).lower() if m else ""
         if word and word not in catalog and word not in _NOT_PRODUCT_WORDS:
             name = f"{v.name} {word}"
