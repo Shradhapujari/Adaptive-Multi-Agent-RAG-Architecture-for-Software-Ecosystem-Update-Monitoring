@@ -2556,6 +2556,7 @@ def _headline_release(results: dict, query: str) -> Optional[dict]:
             stable = _stable_release(name, int(time.time() // 3600))
             if stable:
                 return stable
+        return (best and _fresher(best)) or best
     return best
 
 
@@ -2605,6 +2606,50 @@ def _stable_release(name: str, _hour: int) -> Optional[dict]:
             "date": day.replace("-", ""), "is_cve": False,
             # The API the version was read from, so View source opens the data itself.
             "url": url}
+
+
+@lru_cache(maxsize=64)
+def _eol_latest(slug: str, _hour: int) -> Tuple[str, str]:
+    """(version, ISO date) of the newest release endoflife.date lists for
+    `slug`. Raises when it can't be read, so a failure is not cached."""
+    cycles = requests.get(f"https://endoflife.date/api/{slug}.json", timeout=5).json()
+    c = max((c for c in cycles if c.get("latest") and c.get("latestReleaseDate")),
+            key=lambda c: monitor.version_key(c["latest"]))
+    return str(c["latest"]), str(c["latestReleaseDate"])
+
+
+def _fresher(best: dict) -> Optional[dict]:
+    """A newer release of `best`'s product than the feed has, or None.
+
+    The feed lags: on 2026-12-08 its newest stable Node.js row was v26.13.1
+    (10 Nov) while v26.14.0 had shipped on 30 Nov, and the headline, the
+    paragraph and the `stale_version` check all took the feed's word for
+    "latest". endoflife.date tracks the newest release per product, so it is
+    the second opinion: a higher version there, dated after the feed's row and
+    not in the future, is the headline, and its source line says what the feed
+    still lists. Unreachable, or a product it does not list: the feed stands.
+    """
+    import live_sources
+    name = str(best.get("product") or "").strip().lower()
+    slug = live_sources.EOL_ALIASES.get(name, name)
+    try:
+        if slug not in live_sources._eol_slugs():
+            return None
+        version, day = _eol_latest(slug, int(time.time() // 3600))
+    except Exception:
+        return None
+    seen, newer = monitor.parse_ymd(best.get("date")), monitor.parse_ymd(day.replace("-", ""))
+    # ponytail: version order plus a later date is the whole sanity check; a
+    # product numbered differently on the two sites needs a per-product parser
+    # in _STABLE_CHANNEL instead.
+    if not (seen and newer and seen < newer <= _clock().date()
+            and monitor.version_key(version) > monitor.version_key(best.get("version"))):
+        return None
+    behind = f"the release feed still lists v{best.get('version')}"
+    return {"product": best.get("product"), "version": version, "channel": "stable",
+            "source": f"endoflife.date ({behind})", "date": day.replace("-", ""),
+            "is_cve": False, "notes": f"Newest release per endoflife.date; {behind}.",
+            "url": f"https://endoflife.date/{slug}"}
 
 
 def _no_product_note(results: dict) -> str:
