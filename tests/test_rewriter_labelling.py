@@ -132,3 +132,32 @@ def test_the_prompt_asks_for_names_and_versions_to_be_kept(monkeypatch):
     monkeypatch.setattr(app_1, "_llama_rewrite", lambda p: seen.append(p) or "firefox notes")
     app_1.rewrite_query("firefox update")
     assert "product names and version numbers" in seen[0]
+
+
+# From the 2026-12-10 sweep (56 questions, live llama3.1). Requiring every
+# detected name fell back on four rewrites that kept the product asked about:
+# the detector also finds makers ("wordpress" beside "welcart") and common
+# words ("integration"). One kept name is enough.
+
+def test_a_rewrite_that_keeps_one_of_two_products_is_used(monkeypatch):
+    _model(monkeypatch, {"response": "Welcart e-Commerce plugin security advisory patch"})
+    rw = app_1.rewrite_query("Do I need to patch the Welcart WordPress plugin?")
+    assert rw.mode == "llm"
+
+
+def test_a_rewrite_that_keeps_no_named_product_still_falls_back(monkeypatch):
+    _model(monkeypatch, {"response": "browser bookmark sync bug fixes"})
+    rw = app_1.rewrite_query("Did the Chrome update break Firefox bookmarks?")
+    assert rw.mode == "rule-based"
+
+
+# The model also adds versions nobody asked about: "error (100)" on an iPhone
+# became "iOS 14.8 update failed", and a Linux v6.18.0 question was rewritten
+# to ask about v6.19.0. A fetched "14.8" ranks 14.8 rows first.
+
+def test_a_rewrite_that_adds_a_version_falls_back_and_says_so(monkeypatch):
+    _model(monkeypatch, {"response": "iOS 14.8 update failed with error 100"})
+    rw = app_1.rewrite_query("The iPhone could not be updated, error 100")
+    assert rw.mode == "rule-based"
+    assert "14.8" in rw.note
+    assert "14.8" not in rw.query
