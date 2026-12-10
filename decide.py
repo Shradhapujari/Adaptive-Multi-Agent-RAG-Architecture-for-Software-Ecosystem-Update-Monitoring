@@ -437,6 +437,10 @@ def kev_owns(d: dict, vendors: Sequence[str], exclude: Sequence[str] = ()) -> bo
         if owners:
             if vend not in owners:
                 continue
+            # The owner's own name is not the product: "microsoft outlook" has
+            # to match on "outlook", or every Microsoft row (Exchange, filed
+            # with product "Microsoft") would count as Outlook.
+            vtoks = (vtoks - {w for o in owners for w in _WORD_RE.findall(o)}) or vtoks
             head = _PLATFORM_PREP.split(prod, maxsplit=1)[0]
             names = vtoks | {p.lower() for p in kb.get("kev_products", ())}
             if _tokens(head) & names or _subject_names_product(d, vtoks, exclude):

@@ -34,6 +34,16 @@ def test_go_ahead_under_insufficient_evidence_fails(advice):
     assert "advice_without_verdict" in codes(advice + FACTS, "insufficient_evidence")
 
 
+@pytest.mark.parametrize("advice", [
+    # Live, 2026-12-10: "It is not safe to update Microsoft Outlook." passed
+    # under a "Not enough evidence" headline.
+    "It is not safe to upgrade to Arch v2026.01.01.",
+    "Do not upgrade to Arch v2026.01.01 yet.",
+])
+def test_stay_put_under_insufficient_evidence_fails_too(advice):
+    assert "advice_without_verdict" in codes(advice + FACTS, "insufficient_evidence")
+
+
 @pytest.mark.parametrize("answer", [
     "The sources do not say whether you should upgrade to Arch v2026.01.01." + FACTS,
     "I cannot tell if it is safe to upgrade to Arch v2026.01.01." + FACTS,

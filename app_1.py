@@ -1220,7 +1220,7 @@ def run_pipeline(query: str, show_steps: bool = True, limit: int = 5,
     # "Is it safe to update Microsoft?" names a maker, not a product: ask which
     # one before searching every advisory it owns. A live answer (outage, EOL)
     # is about the vendor itself and still runs.
-    makers = vendor.makers_only(g.vendors)
+    makers = vendor.makers_only(g.vendors, query)
     if makers and not live_sources.answer_only(live_sources.kind(query, g.vendor_names), query):
         results["makers"] = makers
         results["decision"] = None
@@ -1909,7 +1909,7 @@ def run_fast(query: str, limit: int = 5, source: str = "agent") -> Optional[dict
     t0 = time.time()
     g = ground(query)
     t_ground = round(time.time() - t0, 2)
-    if len(g.vendor_names) != 1 or vendor.makers_only(g.vendors):
+    if len(g.vendor_names) != 1 or vendor.makers_only(g.vendors, query):
         return None
     t0 = time.time()
     errors = _reset_fetch_errors()
