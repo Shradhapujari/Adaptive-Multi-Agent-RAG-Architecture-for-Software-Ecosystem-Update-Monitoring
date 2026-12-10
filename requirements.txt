@@ -3,8 +3,10 @@
 # that claim the first time a transitive dependency ships a behaviour change.
 #
 # Versions below are the ones present in venv311 and used for every number in
-# results/ -- except streamlit, which is NOT installed in that venv (the demo
-# UI is not exercised by the harness or the tests). Verify before quoting it.
+# results/. streamlit is the exception: it is a range, not a pin, because the
+# harness and the tests never import it. venv311 has 1.62.0 (the December 2026
+# screenshots were taken on it); a clean install in December 2026 got 1.68.0
+# and the test suite passed on that too.
 requests==2.34.2
 numpy==2.4.6
 pytest==9.1.1
