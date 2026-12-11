@@ -141,6 +141,40 @@ def asks(question: str) -> str:
     return "other"
 
 
+# A question that wants the act/hold verdict as its answer: it is about
+# safety, or about whether to update. Everything else is answered directly and
+# the verdict is a note underneath. "Which Postgres version added logical
+# replication?" and "Why is Firefox crashing?" both opened "Patch now: N
+# advisory document(s)" and never answered (sweep, 2026-12-01).
+_SAFETY_WORDS = re.compile(
+    r"\b(?:safe|unsafe|secure|insecure|security|vulnerab\w*|exploit\w*|critical|urgent\w*"
+    r"|risk\w*|malicious|compromised|backdoor\w*|hold off)\b", re.I)
+_SHOULD_UPDATE = re.compile(
+    r"\b(?:should|must|need(?:s)? to|have to|ok(?:ay)? to|worth|recommend\w*"
+    r"|wait(?:ing)? (?:to|before|for))\b[^?.]*?\b(?:updat|upgrad|install|patch)\w*", re.I)
+# "Am I affected by Chrome 131?", "Is my Chrome 131 patched?", "Has Chrome 131
+# been fixed?" ask whether the reader is exposed (review of #263, 2026-12-07).
+# "patched"/"fixed" count only after a be/have verb, and a what/which question
+# is left out: "What bugs were fixed in Chrome recently?" asks for the bugs.
+_EXPOSURE = re.compile(r"\b(?:affected|exposed|unpatched)\b"
+                       r"|\b(?:is|are|am|was|were|been|get|got)\b(?:\s+[\w.]+){0,3}?\s+(?:patched|fixed)\b",
+                       re.I)
+_WH = re.compile(r"\s*(?:what|which|how|when|why|where|who)\b", re.I)
+
+
+def asks_verdict(question: str, verdict: Optional[str] = None) -> bool:
+    """Is the verdict the answer to this question? Pass the `verdict` reached
+    and a hold also answers a breakage question ("did the update break X?")."""
+    q = question or ""
+    if asks(q) == "cve" or _SAFETY_WORDS.search(q):
+        return True
+    if _SHOULD_UPDATE.search(q) and not re.match(r"\s*how\b", q, re.I):
+        return True
+    if _EXPOSURE.search(q) and not _WH.match(q):
+        return True
+    return verdict == "hold" and bool(_BREAK_WORDS.search(q))
+
+
 # ─────────────────────────────────────────────────── adaptive routing
 
 # A comparison or a safety/opinion question needs the full pipeline: it weighs
