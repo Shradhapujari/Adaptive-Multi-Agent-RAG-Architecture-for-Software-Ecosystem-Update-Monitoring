@@ -2590,7 +2590,7 @@ def _headline_release(results: dict, query: str) -> Optional[dict]:
             stable = _stable_release(name, int(time.time() // 3600))
             if stable:
                 return stable
-        return (best and _fresher(best)) or best
+        return _verify_fresh((best and _fresher(best)) or best, query)
     return best
 
 
@@ -2684,6 +2684,73 @@ def _fresher(best: dict) -> Optional[dict]:
             "source": f"endoflife.date ({behind})", "date": day.replace("-", ""),
             "is_cve": False, "notes": f"Newest release per endoflife.date; {behind}.",
             "url": f"https://endoflife.date/{slug}"}
+
+
+# Goal: a version headline for a "latest" question, or one read off a row
+# older than FRESH_DAYS, is confirmed against the live web before it is shown.
+_LATEST_CUE = re.compile(r"\b(?:latest|current|newest|most recent|up[- ]to[- ]date)\b", re.I)
+FRESH_DAYS = int(os.environ.get("MARAG_FRESH_DAYS", "14"))
+# A whole version token: "26.15.0" counts, "27.0.0-alpha.0" and "3.15.0a2" do not.
+_WEB_VER = re.compile(r"(?<![\w.])v?(\d+(?:\.\d+){2,3})([\w+-]*)")
+
+
+@lru_cache(maxsize=64)
+def _web_latest(product: str, _hour: int) -> Tuple[str, int]:
+    """(version, hits): the highest x.y.z release of `product` that at least two
+    DuckDuckGo results name, or ("", 0). Raises when the search fails, so a
+    failure is not cached for the hour.
+    ponytail: agreement of two snippets is the whole check, and x.y versions
+    ("Ubuntu 26.04") are not read; a per-product parser if one needs them."""
+    import websearch
+    from collections import Counter
+    hits, err = websearch.search(f"{product} latest version", 8)
+    if err:
+        raise RuntimeError(err)
+    seen: Counter = Counter()
+    for h in hits:
+        text = f"{h.get('title') or ''} {h.get('body') or h.get('snippet') or ''}"
+        if product.lower() not in text.lower():
+            continue
+        seen.update({m.group(1) for m in _WEB_VER.finditer(text) if not m.group(2)})
+    agreed = [v for v, n in seen.items() if n >= 2]
+    if not agreed:
+        return "", 0
+    best = max(agreed, key=monitor.version_key)
+    return best, seen[best]
+
+
+def _verify_fresh(best: Optional[dict], query: str) -> Optional[dict]:
+    """Guardrail for the freshness goal: `best`, or the newer release the web
+    agrees on. Runs when the question asks for the latest version or `best` is
+    older than FRESH_DAYS. The web only ever raises the headline, by at most
+    one major version, and a failed search leaves `best` as it was. The
+    answer's own check (`guardrail.check(latest=...)`) then holds the model's
+    paragraph to this version, and retries or falls back when it names another.
+    """
+    if not best:
+        return best
+    day = monitor.parse_ymd(best.get("date"))
+    old = day is not None and (_clock().date() - day).days > FRESH_DAYS
+    if not (_LATEST_CUE.search(query or "") or old):
+        return best
+    name = str(best.get("product") or "").strip()
+    have = str(best.get("version") or "")
+    try:
+        version, n = _web_latest(name.lower(), int(time.time() // 3600))
+    except Exception as e:  # noqa: BLE001 -- the check is advisory, never the answer
+        layers.log("tool", "freshness_check", "skip", product=name, error=str(e)[:80])
+        return best
+    major = lambda v: monitor.version_key(v)[:1]  # noqa: E731
+    newer = (version and monitor.version_key(version) > monitor.version_key(have)
+             and major(version) <= tuple(x + 1 for x in major(have)))
+    layers.log("tool", "freshness_check", "block" if newer else "pass",
+               product=name, headline=have, web=version, hits=n)
+    if not newer:
+        return best
+    behind = f"{best.get('source') or 'the release feed'} lists v{have}"
+    return {"product": best.get("product"), "version": version, "channel": "stable",
+            "source": f"web search, {n} results agree ({behind})", "date": "",
+            "is_cve": False, "notes": f"Newest release per {n} web results; {behind}."}
 
 
 def _no_product_note(results: dict) -> str:
@@ -2907,8 +2974,8 @@ def _tab_short(results: dict, presented=None) -> None:
         d = monitor.parse_ymd(rel.get("date"))
         st.markdown(f"### {vendor.pretty(rel['product']) if rel.get('product') else 'Latest'} "
                     f"v{rel.get('version')}")
-        st.write(f"Released {d.isoformat() if d else rel.get('date')} · source: "
-                 f"{rel.get('source', 'release notes')}"
+        st.write((f"Released {d.isoformat() if d else rel['date']} · " if rel.get("date") else "")
+                 + f"source: {rel.get('source', 'release notes')}"
                  + (f" · [link]({rel['url']})" if rel.get("url") else ""))
         if dec and dec.get("verdict") not in (None, "safe", "insufficient_evidence"):
             icon, label = _VERDICT_BADGE.get(dec["verdict"], ("⚪", dec["verdict"]))
