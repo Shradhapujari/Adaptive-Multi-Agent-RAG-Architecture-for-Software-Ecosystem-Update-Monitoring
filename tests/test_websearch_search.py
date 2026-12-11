@@ -92,3 +92,36 @@ def test_body_that_repeats_the_title_is_not_prefixed_with_it():
     t = "What caused the global Microsoft outage? Why Outlook went down"
     d = websearch._to_doc(0, {"title": t, "body": t + " - and how", "href": "https://x.org"})
     assert d["text"].count("What caused") == 1
+
+
+def test_hit_without_a_host_is_dropped_and_said(monkeypatch):
+    """ddgs's Brave engine returns "/go/v1/<token>" links with no host, so
+    trusted() filtered every hit away and showed an empty vendor search as a
+    miss (ddgs 9.16.1, 2026-12-10)."""
+    cloaked = {"title": "Node.js", "body": "v26.13.0", "href": "/go/v1/AWYqRA9WNj83axuLDAFK"}
+    real = {"title": "Node.js", "body": "v26.13.0", "href": "https://nodejs.org/en"}
+    monkeypatch.setattr(websearch, "_ddg", lambda *a: [cloaked, real])
+    assert websearch.search("q") == ([real], None)
+    monkeypatch.setattr(websearch, "_ddg", lambda *a: [cloaked])
+    assert websearch.search("q") == ([], "search returned no usable links")
+
+
+def test_text_search_leaves_out_brave(monkeypatch):
+    """The text search names its ddgs engines; "auto" would include Brave."""
+    import types
+    seen = {}
+
+    class DDGS:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def text(self, q, **kw):
+            seen.update(kw)
+            return []
+
+    monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=DDGS))
+    websearch._ddg("q", 5, None, False)
+    assert "brave" not in seen["backend"] and "duckduckgo" in seen["backend"]

@@ -59,15 +59,24 @@ def available() -> bool:
 
 _sleep = time.sleep
 
+# ddgs's "auto" text backend includes Brave, which cloaks every result link as
+# "/go/v1/<token>" (decoded in the browser by WASM): no host, so `trusted()`
+# dropped every Brave hit and the vendor search came back empty (ddgs 9.16.1,
+# 2026-12-10). These are auto's other engines; a name a ddgs version lacks is
+# skipped with a warning.
+TEXT_BACKENDS = "duckduckgo,yahoo,startpage,mojeek,wikipedia,grokipedia"
+
 
 def _ddg(query: str, limit: int, timelimit: Optional[str], news: bool) -> List[dict]:
     """One DuckDuckGo call. Raises on a blocked or failed search. Isolated so
     the self-check can substitute it and run offline."""
+    kw = {"max_results": limit} | ({"timelimit": timelimit} if timelimit else {})
     try:
         from ddgs import DDGS  # type: ignore
+        if not news:
+            kw["backend"] = TEXT_BACKENDS
     except Exception:  # noqa: BLE001
         from duckduckgo_search import DDGS  # type: ignore
-    kw = {"max_results": limit} | ({"timelimit": timelimit} if timelimit else {})
     with DDGS() as ddg:
         return list((ddg.news if news else ddg.text)(query, **kw))
 
@@ -79,13 +88,19 @@ def search(query: str, limit: int = MAX_RESULTS, timelimit: Optional[str] = None
     failure gets one retry after 2 s. An empty result is the web having
     nothing and is returned at once: retrying it cost 2 s per genuine miss.
     `error` is None for a real miss, so the console can tell "search blocked"
-    from "the web has nothing"."""
+    from "the web has nothing".
+
+    A hit whose link has no host (a cloaked redirect path) can be neither
+    cited nor filtered by host, so it is dropped; when that leaves nothing,
+    the search says so rather than reading as a miss."""
     if not available():
         return [], "no backend"
     err = None
     for attempt in range(2):
         try:
-            return _ddg(query, limit, timelimit, news), None
+            hits = _ddg(query, limit, timelimit, news)
+            kept = [h for h in hits if _host(str(h.get("href") or h.get("url") or ""))]
+            return kept, ("search returned no usable links" if hits and not kept else None)
         except Exception as e:  # noqa: BLE001 -- a dead search is reported, not raised
             err = f"search failed: {type(e).__name__}"
         if attempt == 0:
@@ -281,7 +296,7 @@ def _demo() -> None:
     W._ddg = lambda q, limit, timelimit, news: [  # type: ignore
         {"title": "Node.js 24.9.0 released", "body": "v24.9.0 ships 2026-10-01, fixes CVE-2026-5555.",
          "href": "https://nodejs.org/en/blog"},
-        {"title": "", "body": "​zeroｗidth junk", "href": ""},   # screened/scrubbed
+        {"title": "", "body": "​zeroｗidth junk", "href": "https://example.org/x"},   # screened/scrubbed
     ]
     W.available = lambda: True  # type: ignore
     docs, meta = W.fallback("latest node version", limit=5)
