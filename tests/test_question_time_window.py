@@ -57,6 +57,17 @@ def test_with_nothing_inside_the_window_all_stay_and_the_note_says_so():
     assert note == "Dec 2, 2026"   # a label: the instruction goes in the prompt only
 
 
+def test_undated_sources_alone_are_not_said_to_fall_outside_the_window():
+    # Demo sweep 8 (2026-12-03): "Why did AWS go down in October 2025?" had
+    # four on-topic web results, all undated, and the prompt said "No source
+    # below is dated inside it" -- so the model refused to answer.
+    tr = resolve_temporal("Why did AWS go down in October 2025?", now=TODAY)
+    web = [_ev("Web - builtin.com", ""), _ev("Web - cnn.com", "")]
+    kept, note, none_inside = A.scope_to_window(web, {"temporal": tr})
+    assert kept == web and not none_inside
+    assert note == "Oct 1, 2025 to Oct 31, 2025"
+
+
 def test_the_verdicts_advisories_stay_so_the_lead_count_still_holds():
     tr = resolve_temporal("Any critical Linux updates this month?", now=TODAY)
     ev = [_ev("Security Advisory - CVE-1", "2026-11-20", kind="advisory"),
@@ -114,3 +125,25 @@ def test_the_prompt_marks_an_advisory_outside_the_window():
     tr = resolve_temporal(MONTH, now=TODAY)
     kept, _, _ = A.scope_to_window(KEV, {"temporal": tr, "decision": PATCH})
     assert "OUTSIDE the time frame asked about" in kept[0].line()
+
+
+def test_undated_sources_alone_carry_a_no_dates_note():
+    # Review of #287 (2026-12-07): with every source undated the window note
+    # was dropped too, and the model dated an undated builtin.com page to
+    # "October 20, 2025" because the question asked about October 2025.
+    tr = resolve_temporal("Why did AWS go down in October 2025?", now=TODAY)
+    web = [_ev("Web - builtin.com", ""), _ev("Web - cnn.com", "")]
+    kept, note, none_inside = A.scope_to_window(web, {"temporal": tr})
+    said = A.window_instruction(note, kept, none_inside)
+    assert said.startswith("Oct 1, 2025 to Oct 31, 2025")
+    assert "No source below carries a date" in said
+    assert "No source below is dated inside it" not in said   # the refusal stays fixed
+
+
+def test_dated_sources_keep_their_own_window_notes():
+    tr = resolve_temporal("What broke in September?", now=TODAY)
+    kept, note, none_inside = A.scope_to_window(EV, {"temporal": tr})
+    assert A.window_instruction(note, kept, none_inside) == note            # one inside: bare label
+    tr = resolve_temporal("Any critical Linux updates today?", now=TODAY)
+    kept, note, none_inside = A.scope_to_window(EV, {"temporal": tr})
+    assert "No source below is dated inside it" in A.window_instruction(note, kept, none_inside)

@@ -1196,7 +1196,10 @@ def scope_to_window(evidence: List[Evidence], results: Dict) -> Tuple[List[Evide
     Nov 30 (demo sweep 7, 2026-12-01). When a dated source falls inside the
     window, dated ones outside it are left out; undated ones stay, since their
     date is unknown. When none falls inside, all stay and the note tells the
-    model to say so. The verdict's advisories always stay: the lead counts them.
+    model to say so -- unless no source is dated at all: then nothing is known
+    to be outside, and saying so made the model refuse four on-topic undated
+    web results ("Why did AWS go down in October 2025?", sweep 8, 2026-12-03).
+    The verdict's advisories always stay: the lead counts them.
     A dated advisory outside the window is marked `outside`, so the paragraph
     says where it sits instead of listing it as an answer: "Any critical
     Linux vulnerabilities this month?" got five KEV entries from Aug to Oct
@@ -1217,9 +1220,25 @@ def scope_to_window(evidence: List[Evidence], results: Dict) -> Tuple[List[Evide
     inside = lambda e: (d := _parse_date(e.date or "")) is None or a <= d <= b  # noqa: E731
     mark = lambda e: replace(e, outside=True) if e.kind == "advisory" and not inside(e) else e  # noqa: E731
     if not any(e.date and _parse_date(e.date) and inside(e) for e in evidence):
-        return [mark(e) for e in evidence], note, True
+        return [mark(e) for e in evidence], note, any(e.date and _parse_date(e.date) for e in evidence)
     keep_adv = bool(verdict_lead(results.get("decision")))
     return [mark(e) for e in evidence if inside(e) or (keep_adv and e.kind == "advisory")], note, False
+
+
+def window_instruction(note: str, evidence: List[Evidence], none_inside: bool) -> str:
+    """The time-frame line for the prompt: the window label, plus what to do
+    when no source is dated inside it, or when no source is dated at all."""
+    from temporal import _parse_date
+    if none_inside:
+        return note + (". No source below is dated inside it. Say so in one sentence, then "
+                       "list the most recent sources as numbered findings, each with its "
+                       "date and its citation")
+    # "Why did AWS go down in October 2025?" over undated pages only: with no
+    # note the model dated builtin.com to "October 20, 2025" (review of #287).
+    if note and not any(e.date and _parse_date(e.date) for e in evidence):
+        return note + (". No source below carries a date: answer from them, but give a "
+                       "date only where the source text itself states one")
+    return note
 
 
 def present_answer(query: str, results: Dict, model_spec: Optional[str] = None,
@@ -1328,10 +1347,7 @@ def _present(query: str, results: Dict, model_spec: Optional[str] = None,
     evidence, scoped, none_inside = scope_to_window(collect_evidence(results, per_kind=per_kind), results)
     evidence = order_for_question(evidence, query)
     window_note = scoped or window_note
-    prompt_window = window_note + (". No source below is dated inside it. Say so in one "
-                                   "sentence, then list the most recent sources as numbered "
-                                   "findings, each with its date and its citation"
-                                   if none_inside else "")
+    prompt_window = window_instruction(window_note, evidence, none_inside)
     # A package OSV cleared has one fact to report, and it is stated by rule.
     # llama3.1 turned "OSV: no known advisories against lodash 4.18.1" into
     # "The lodash npm is safe" -- version and "known" gone (sweep 7, 2026-12-01).
